@@ -34,7 +34,9 @@ export class UpdatesService {
           publishedAt = data.published_at;
           releaseNotes = data.body || releaseNotes;
 
-          if (sha256Asset && sha256Asset.state === 'uploaded') {
+          if (apkAsset.digest && apkAsset.digest.startsWith('sha256:')) {
+            sha256 = apkAsset.digest.replace('sha256:', '').trim();
+          } else if (sha256Asset && sha256Asset.state === 'uploaded') {
              try {
                const shaRes = await fetch(sha256Asset.browser_download_url);
                if (shaRes.ok) {
@@ -44,10 +46,17 @@ export class UpdatesService {
                this.logger.warn('Failed to fetch sha256 asset content');
              }
           }
+
+          if (sha256 && !/^[a-fA-F0-9]{64}$/.test(sha256)) {
+             sha256 = undefined;
+             this.logger.warn('Invalid SHA-256 format retrieved from release asset');
+          }
         }
+      } else {
+         this.logger.warn(`GitHub API returned ${res.status}`);
       }
-    } catch {
-      this.logger.warn('Failed to fetch dynamic release info, using fallback data.');
+    } catch (e) {
+      this.logger.warn(`Failed to fetch dynamic release info: ${e}`);
     }
 
     const isMandatory = compareVersions(currentVersion, minSupportedVersion) < 0;

@@ -401,22 +401,8 @@ jobs:
           DOWNLOAD_URL: "https://github.com/${{ github.repository }}/releases/download/${{ env.TAG_NAME }}/shafaq.apk"
         shell: bash
         run: |
-          set -euo pipefail
-          if [[ -z "${BOT_TOKEN:-}" || -z "${CHAT_ID:-}" ]]; then
-            echo "::warning::Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID; skipping Telegram announcement for this build."
-            exit 0
-          fi
-
-          MESSAGE="🚀 <b>تحديث جديد لتطبيق شَفَق متاح الآن (APK)</b> 🚀
-
-          📦 <b>الإصدار:</b> ${APP_VERSION}
-          🔗 <a href=\"$DOWNLOAD_URL\">اضغط هنا لتحميل ملف الـ APK المباشر وتثبيته</a>"
-
-          RESPONSE="$(curl --fail --silent --show-error --max-time 30 -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${CHAT_ID}" \
-            --data-urlencode "parse_mode=HTML" \
-            --data-urlencode "text=$MESSAGE")"
-          printf '%s' "$RESPONSE" | python3 -c "import json,sys; payload=json.load(sys.stdin); assert payload.get('ok') is True, payload.get('description', 'Telegram API rejected the message'); print('Telegram API confirmed the notification.')"
+          chmod +x .github/scripts/send-telegram.sh
+          bash .github/scripts/send-telegram.sh
 
       - name: Cleanup Old Releases (Keep Only Latest)
         if: success() && (github.event_name != 'workflow_dispatch' || inputs.release_channel == 'production')

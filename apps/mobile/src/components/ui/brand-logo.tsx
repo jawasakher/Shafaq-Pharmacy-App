@@ -38,12 +38,12 @@ export function BrandLogo({ size = 'normal' }: { size?: 'small' | 'normal' | 'la
   const isLarge = size === 'large';
   const isSmall = size === 'small';
 
-  const emblemSize = isLarge ? 64 : isSmall ? 28 : 44;
+  const emblemSize = isLarge ? 72 : isSmall ? 32 : 48;
 
   return (
     <View style={styles.container}>
       <View style={[styles.badge, isLarge && styles.badgeLarge, isSmall && styles.badgeSmall]}>
-        <BrandEmblem size={emblemSize - 8} color="#19A9CC" />
+        <BrandEmblem size={emblemSize - 12} color="#19A9CC" />
       </View>
       <View style={styles.textContainer}>
         <ThemedText style={[styles.brandName, isLarge && styles.brandNameLarge, isSmall && styles.brandNameSmall]}>
@@ -61,14 +61,14 @@ export function BrandLogo({ size = 'normal' }: { size?: 'small' | 'normal' | 'la
 
 const styles = StyleSheet.create({
   container: {
-    flexDirection: 'row-reverse',
+    flexDirection: 'column',
     alignItems: 'center',
-    gap: 12,
+    gap: 8,
   },
   badge: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
+    width: 56,
+    height: 56,
+    borderRadius: 18,
     backgroundColor: '#FFFFFF',
     borderWidth: 1.5,
     borderColor: '#DDF6FC',
@@ -81,35 +81,35 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   badgeLarge: {
-    width: 68,
-    height: 68,
-    borderRadius: 22,
+    width: 80,
+    height: 80,
+    borderRadius: 26,
   },
   badgeSmall: {
-    width: 32,
-    height: 32,
+    width: 36,
+    height: 36,
     borderRadius: 10,
   },
   textContainer: {
-    alignItems: 'flex-end',
+    alignItems: 'center',
   },
   brandName: {
     fontSize: 26,
     fontWeight: '900',
     color: '#087EA4',
-    textAlign: 'right',
+    textAlign: 'center',
   },
   brandNameLarge: {
-    fontSize: 38,
+    fontSize: 36,
   },
   brandNameSmall: {
-    fontSize: 18,
+    fontSize: 16,
   },
   slogan: {
     fontSize: 12,
     fontWeight: '600',
     color: '#688795',
-    textAlign: 'right',
+    textAlign: 'center',
     marginTop: 2,
   },
   sloganLarge: {

@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "5f73c41e-60e6-42c5-8e98-86d955e282e6"
+      }
+    },
+    "android": {
+      "package": "com.jawasakhersteam.shafaq"
+    }
+  }
+}
