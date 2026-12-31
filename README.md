@@ -1,19 +1,13 @@
-# 📱 شَفَق (Shafaq) — Android App Direct Download
+# Shafaq (شَفَق)
 
-[![Download Shafaq APK](https://img.shields.io/badge/Download-Shafaq%20Android%20APK-19A9CC?style=for-the-badge&logo=android&logoColor=white)](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest)
+Shafaq is an Arabic-first platform for pharmacy delivery and medical consultations. This monorepo brings together the **Expo / React Native app** and a **NestJS API** backed by **PostgreSQL and Prisma**.
 
-> **تحميل تطبيق شَفَق للرعاية الطبية والصيدلانية المباشر للأندرويد**  
-> يمكنك تنزيل ملف الـ APK وتثبيته مباشرة على جهازك دون الحاجة لمتجر تطبيقات.
+The database models customer, pharmacy, driver, and admin roles. It also tracks the workflow from pharmacy review through preparation and delivery.
 
-### 📥 روابط التنزيل المباشر (Direct Download Links):
-- **رابط التحميل المباشر للـ APK:** [تحميل تطبيق شَفَق (shafaq.apk)](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest/download/shafaq.apk)
-- **صفحة جميع الإصدارات والتحديثات:** [GitHub Releases Page](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases)
+## Android download
 
----
-
-# Shafaq Monorepo
-
-Shafaq (شَفَق) is an Arabic-first digital healthcare, pharmacy delivery, and medical consultation platform. This repository contains the React Native mobile app and the NestJS backend in one monorepo.
+- [تحميل تطبيق شَفَق (APK)](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest/download/shafaq.apk)
+- [جميع إصدارات شَفَق / All releases](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases)
 
 ## Repository Structure
 
