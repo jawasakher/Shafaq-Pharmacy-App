@@ -17,6 +17,6 @@ import { PrivateDiskStorageService } from './storage/private-disk-storage.servic
             useExisting: PrivateDiskStorageService,
         },
     ],
-    exports: [PrescriptionService],
+    exports: [PrescriptionService, PrivateDiskStorageService],
 })
 export class PrescriptionModule {}

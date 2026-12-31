@@ -453,6 +453,7 @@ model PrescriptionVersion {
   originalFileName String
   mimeType         String
   sizeBytes        Int
+  contentSha256    String?            @db.VarChar(64)
   uploadedByUserId String
   uploadedByUser   User         @relation("PrescriptionVersionUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
   uploadedAt       DateTime     @default(now())
