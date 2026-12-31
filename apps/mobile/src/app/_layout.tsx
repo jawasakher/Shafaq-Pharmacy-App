@@ -19,15 +19,11 @@ import {
     Tajawal_900Black,
 } from '@expo-google-fonts/tajawal';
 
-import * as Updates from 'expo-updates';
 
 // Force RTL layout on first launch
 if (!I18nManager.isRTL) {
     I18nManager.allowRTL(true);
     I18nManager.forceRTL(true);
-    if (Platform.OS !== 'web' && Updates.isEnabled && APP_ENVIRONMENT === 'production') {
-        void Updates.reloadAsync().catch(() => {});
-    }
 }
 
 SplashScreen.preventAutoHideAsync();
@@ -39,10 +35,11 @@ export default function RootLayout() {
     const [sessionReady, setSessionReady] = useState(false);
     const [sessionOffline, setSessionOffline] = useState(false);
     const sessionGeneration = useRef(0);
-    const refreshSession = useCallback(async () => {
+    const refreshSession = useCallback(async (retryNotifications = false) => {
         const generation = sessionGeneration.current;
         try {
             const result = await verifyServerSession();
+            if(retryNotifications && result.valid && result.user && APP_ENVIRONMENT === 'production' && Platform.OS !== 'web') void registerForPushNotificationsAsync();
             if (generation !== sessionGeneration.current) return;
             setSessionUser(result.valid ? result.user ?? null : null);
             setSessionOffline(Boolean(result.offline));
@@ -66,9 +63,9 @@ export default function RootLayout() {
             setSessionUser(user); setSessionOffline(false);
             if (reason === 'expired') Alert.alert('انتهت الجلسة', 'يرجى تسجيل الدخول مجدداً');
         });
-        void Promise.resolve().then(refreshSession);
+        void Promise.resolve().then(()=>refreshSession());
         const state = AppState.addEventListener('change', (next) => {
-            if (next === 'active') void refreshSession();
+            if (next === 'active') void refreshSession(true);
         });
         return () => { unsubscribe(); state.remove(); };
     }, [refreshSession]);
@@ -108,14 +105,17 @@ export default function RootLayout() {
         >
             <AnimatedSplashOverlay />
 
-            {sessionOffline && <View style={{backgroundColor:'#FFF2CF',padding:12}}><Pressable onPress={refreshSession}><Text style={{textAlign:'center'}}>تعذر التحقق من الجلسة تحقق من الاتصال واضغط لإعادة المحاولة</Text></Pressable></View>}
+            {sessionOffline && <View style={{backgroundColor:'#FFF2CF',padding:12}}><Pressable onPress={()=>void refreshSession(true)}><Text style={{textAlign:'center'}}>تعذر التحقق من الجلسة تحقق من الاتصال واضغط لإعادة المحاولة</Text></Pressable></View>}
             <OrderDraftProvider key={sessionUser?.id ?? 'signed-out'} userId={sessionUser?.role === 'CUSTOMER' ? sessionUser.id : undefined}>
                 <Stack screenOptions={{ headerShown: false }}>
                     <Stack.Screen name="index" />
                     <Stack.Screen name="auth/login" />
                     <Stack.Screen name="update" />
                     <Stack.Protected guard={sessionUser?.role === 'CUSTOMER'}>
-                        {['(tabs)', 'medicine-request','prescription','delivery-location','pharmacies','pharmacy-details','order-review','order-confirmation','order-tracking','consultation-chat','consultation-form','addresses','add-address','personal-data','privacy-security','notifications','help-support','explore'].map(name => <Stack.Screen key={name} name={name} />)}
+                        {['(tabs)', 'medicine-request','prescription','delivery-location','pharmacies','pharmacy-details','order-review','order-confirmation','order-tracking','consultation-form','addresses','add-address','personal-data','privacy-security','notifications','help-support','explore'].map(name => <Stack.Screen key={name} name={name} />)}
+                    </Stack.Protected>
+                    <Stack.Protected guard={sessionUser?.role === 'CUSTOMER' || sessionUser?.role === 'PHARMACIST'}>
+                        <Stack.Screen name="consultation-chat" />
                     </Stack.Protected>
                     <Stack.Protected guard={sessionUser?.role === 'OWNER' || sessionUser?.role === 'PHARMACIST'}>
                         <Stack.Screen name="(pharmacist)" />

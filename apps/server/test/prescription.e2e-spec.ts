@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -21,6 +21,8 @@ describe('Prescription API (e2e)', () => {
     let prisma: PrismaService;
     let otpDelivery: TestOtpDeliveryService;
     let storagePath: string;
+    let storageId: string;
+    const extraStorageDirs: string[] = [];
 
     const createdUserIds = new Set<string>();
     const createdOrderIds = new Set<string>();
@@ -39,6 +41,9 @@ describe('Prescription API (e2e)', () => {
         vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
         vi.stubEnv('SHAFAQ_PRESCRIPTION_MAX_BYTES', String(1024 * 1024));
         vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_PATH', storagePath);
+        storageId = 'shafaq-test-' + randomBytes(16).toString('hex');
+        vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_ID', storageId);
+        await writeFile(join(storagePath, '.shafaq-storage-id'), storageId, { mode: 0o600, flag: 'wx' });
 
         const moduleFixture: TestingModule =
             await Test.createTestingModule({
@@ -89,6 +94,7 @@ describe('Prescription API (e2e)', () => {
                 await app.close();
                 // Only remove the unique directory created by this test fixture.
                 await rm(storagePath, { recursive: true, force: true });
+                for (const dir of extraStorageDirs.splice(0)) await rm(dir, { recursive: true, force: true });
             } finally {
                 vi.unstubAllEnvs();
             }
@@ -507,6 +513,66 @@ describe('Prescription API (e2e)', () => {
         const saved = await prisma.prescription.findUnique({ where: { id: prescriptionId }, include: { versions: true } });
         expect(saved?.status).toBe(saved?.versions[0].status);
         expect(saved?.versions).toHaveLength(1);
+    });
+
+    it('fails closed for missing/wrong storage volume and preserves all synthetic prescription versions in backup restore', async () => {
+        const f = await createPrescriptionFixture();
+        const authorization = 'Bearer ' + f.customer.token, staff = 'Bearer ' + f.pharmacistToken;
+        const path = `/api/v1/orders/${f.order.id}/prescription`;
+        const attach = () => request(app.getHttpServer()).post(path).set('Authorization', authorization)
+            .attach('file', png, { filename: 'synthetic.png', contentType: 'image/png' });
+        const wrong = await mkdtemp(join(tmpdir(), 'shafaq-prescription-wrong-volume-'));
+        extraStorageDirs.push(wrong);
+        vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_PATH', wrong);
+        await attach().expect(500);
+        expect(await prisma.prescription.count({ where: { orderId: f.order.id } })).toBe(0);
+        expect(await readdir(wrong)).toEqual([]); // missing mount is never silently initialized
+        await writeFile(join(wrong, '.shafaq-storage-id'), 'shafaq-test-invalid-marker', { mode: 0o600, flag: 'wx' });
+        await attach().expect(500);
+        expect(await prisma.prescription.count({ where: { orderId: f.order.id } })).toBe(0);
+        vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_PATH', storagePath);
+        const first = await attach().expect(201);
+        await request(app.getHttpServer()).post(`/api/v1/prescriptions/${first.body.id}/review`)
+            .set('Authorization', staff).send({ decision: 'REUPLOAD', version: 1, rejectionReason: 'Synthetic fixture' }).expect(201);
+        // A second actual PNG, different pixel data from the first fixture.
+        const replacement = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+        await request(app.getHttpServer()).post(`/api/v1/prescriptions/${first.body.id}/reupload`)
+            .set('Authorization', authorization).attach('file', replacement, { filename: 'replacement.png', contentType: 'image/png' }).expect(201);
+        const rows = await prisma.prescriptionVersion.findMany({ where: { prescriptionId: first.body.id }, orderBy: { version: 'asc' } });
+        expect(rows).toHaveLength(2);
+        expect(rows[0].contentSha256).toBe(createHash('sha256').update(png).digest('hex'));
+        expect(rows[1].contentSha256).toBe(createHash('sha256').update(replacement).digest('hex'));
+        const backup = await mkdtemp(join(tmpdir(), 'shafaq-synthetic-prescription-backup-'));
+        const restored = await mkdtemp(join(tmpdir(), 'shafaq-synthetic-prescription-restore-'));
+        extraStorageDirs.push(backup, restored);
+        // Quiesce application writes. Snapshot only explicitly tracked synthetic
+        // versions (including the superseded one), never arbitrary storage paths.
+        await app.close();
+        for (const version of rows) {
+            await copyFile(join(storagePath, version.storageKey), join(backup, version.storageKey));
+            await chmod(join(backup, version.storageKey), 0o600);
+            expect(createHash('sha256').update(await readFile(join(backup, version.storageKey))).digest('hex')).toBe(version.contentSha256);
+            await copyFile(join(backup, version.storageKey), join(restored, version.storageKey));
+            await chmod(join(restored, version.storageKey), 0o600);
+            expect((await stat(join(restored, version.storageKey))).size).toBe(version.sizeBytes);
+        }
+        await writeFile(join(restored, '.shafaq-storage-id'), storageId, { mode: 0o600, flag: 'wx' });
+        vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_PATH', restored);
+        const restarted = await Test.createTestingModule({ imports: [AppModule] }).overrideProvider(OTP_DELIVERY).useClass(TestOtpDeliveryService).compile();
+        app = restarted.createNestApplication();
+        await app.init();
+        prisma = app.get(PrismaService);
+        const stored = app.get<PrivateStoragePort>(PRIVATE_STORAGE);
+        expect(await stored.read(rows[0].storageKey)).toEqual(png);
+        expect(await stored.read(rows[1].storageKey)).toEqual(replacement);
+        const current = new URL((await request(app.getHttpServer()).get(path).set('Authorization', authorization).expect(200)).body.downloadUrl);
+        expect((await request(app.getHttpServer()).get(current.pathname + current.search).set('Authorization', authorization).expect(200)).body).toEqual(replacement);
+        // Corruption of equal length must not become an authorized prescription.
+        const altered = Buffer.from(replacement); altered[altered.length - 1] ^= 1;
+        await writeFile(join(restored, rows[1].storageKey), altered);
+        await request(app.getHttpServer()).get(current.pathname + current.search).set('Authorization', authorization).expect(404);
+        expect(await readFile(join(storagePath, rows[1].storageKey))).toEqual(replacement);
+        expect(await prisma.prescriptionVersion.count({ where: { prescriptionId: first.body.id } })).toBe(2);
     });
 
     it('does not allow another customer to read the prescription', async () => {

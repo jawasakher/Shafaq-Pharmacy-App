@@ -7,3 +7,14 @@
 - `GET /pharmacies/my-memberships` returns the authenticated actor's active matching memberships, including approval and operational statuses.
 - Migration is forward only. Draft submission key should persist securely until success or explicit draft changes. If a browser loses its session-local draft, determine whether submission succeeded via the customer order list before making a fresh order. A retained request key never bypasses customer ownership.
 - Payment provider remains unavailable until verified official merchant/API/webhook contract. Real-world Android and deployment verification are separate release gates.
+
+
+## Release acceptance: uncertain submissions and financial/state integrity
+
+When submission status is unknown, the customer may check the original key or call `POST /orders/submission-abandon` using the same `Idempotency-Key`. Under the same customer-row lock as order creation, the server either returns the previously created order ID or stores a durable customer-scoped tombstone. A delayed request with an abandoned key cannot create an order. This never cancels a real order. The app persists the reserved key before network I/O, prevents different-payload retries, and clears the key only after a confirmed outcome.
+
+The order transition service rejects absent matrix edges before state/history writes. Price confirmation checks complete, authoritative persisted totals, pricing source and prescription acceptance; quote price precision is restricted to the database currency scale to avoid rounding discrepancies. Transfer expiry is recognized on rejection as well as acceptance, and no-candidate outcomes cancel the former active assignment transactionally. Payment-provider proof and D-016 delivery cash/E-payment fee settlement interpretation remain unresolved: preparation is available only in the guarded isolated test mode; no real monetary workflow is enabled.
+
+An in-app order status notification is written to the owning customer's inbox only in the same committed transition transaction. Replays and rejected transitions generate no duplicate notification; intermediate automatic PHARMACY_CONFIRMED is not a separate notification. No medical details, financial amount, location, or push integration is included.
+
+Transfer deadlines are enforced on acceptance/rejection and by a bounded 30-second periodic server sweep, with order-level row lock and conditional expiry update to prevent duplicate offers across concurrent backend instances. Test mode invokes the sweep explicitly against its guarded database.

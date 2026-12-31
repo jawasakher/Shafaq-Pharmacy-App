@@ -176,7 +176,7 @@ export default function PharmacistDashboardScreen() {
               {assignment.order.totalAmount != null && <ThemedText style={styles.item}>الإجمالي {assignment.order.totalAmount} {assignment.order.currency}</ThemedText>}
               {status === 'PAID' && <PrimaryButton title="بدء تجهيز الطلب" disabled={busy || loading} onPress={() => void advance(`/orders/${assignment.orderId}/prepare`, 'بدأ تجهيز الطلب')}/>}
               {status === 'PHARMACY_PREPARING' && <PrimaryButton title="تأكيد اكتمال التجهيز" disabled={busy || loading} onPress={() => void advance(`/orders/${assignment.orderId}/ready`, 'الطلب جاهز للاستلام')}/>}
-              {status === 'READY_FOR_PICKUP' && !delivery && <PrimaryButton title="طلب مندوب التوصيل" disabled={busy || loading} onPress={() => void advance(`/pharmacy-delivery/orders/${assignment.orderId}/dispatch`, 'تم طلب التوصيل')}/>}
+              {status === 'READY_FOR_PICKUP' && (!delivery || delivery.status === 'SEARCHING_FOR_DRIVER') && <PrimaryButton title={delivery ? "إعادة البحث عن مندوب" : "طلب مندوب التوصيل"} disabled={busy || loading} onPress={() => void advance(`/pharmacy-delivery/orders/${assignment.orderId}/dispatch`, 'تم طلب التوصيل')}/>}
               {delivery?.status === 'ARRIVED_AT_PHARMACY' && <PrimaryButton title="تأكيد تسليم الطلب للمندوب" disabled={busy || loading} onPress={() => void advance(`/pharmacy-delivery/orders/${assignment.orderId}/handover`, 'تم تأكيد تسليم الطلب للمندوب')}/>}
             </ShafaqCard>;
           })}

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect } from 'expo-router';
@@ -27,7 +27,9 @@ export default function DeliveryTasksScreen() {
   const [actionId, setActionId] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const fetchOffers = async () => {
+  const requestId=useRef(0);
+  const fetchOffers = useCallback(async () => {
+    const request=++requestId.current;
     try {
       setLoading(true);
       setErrorText(null);
@@ -36,21 +38,23 @@ export default function DeliveryTasksScreen() {
         data: DeliveryOffer[];
       }>('/driver/offers');
 
-      if (res.success && Array.isArray(res.data)) {
+      if (requestId.current===request && res.success && Array.isArray(res.data)) {
         setOffers(res.data);
       }
     } catch {
+      if (requestId.current!==request)return;
       setOffers([]);
       setErrorText("تعذر تحميل عروض التوصيل حاول مجدداً");
     } finally {
-      setLoading(false);
+      if(requestId.current===request)setLoading(false);
     }
-  };
+  },[]);
 
   useFocusEffect(
     useCallback(() => {
-      fetchOffers();
-    }, [])
+      void fetchOffers();
+      return()=>{++requestId.current;setOffers([]);};
+    }, [fetchOffers])
   );
 
   const handleAcceptOffer = async (offerId: string) => {
@@ -64,7 +68,8 @@ export default function DeliveryTasksScreen() {
         router.push('/(delivery)/active');
       }
     } catch (error: any) {
-      Alert.alert('خطأ', error.message || 'فشل قبول طلب التوصيل');
+      await fetchOffers();
+      setErrorText(error.message || 'فشل قبول طلب التوصيل');
     } finally {
       setActionId(null);
     }
@@ -81,14 +86,15 @@ export default function DeliveryTasksScreen() {
         >
           <View style={styles.header}>
             <ThemedText style={styles.title}>مهام التوصيل المتاحة</ThemedText>
-            <ThemedText style={styles.subtitle}>استقبال وقبول عروض التوصيل القريبة</ThemedText>
+            <ThemedText style={styles.subtitle}>استقبال وقبول عروض التوصيل المتاحة</ThemedText>
           </View>
 
+          <PrimaryButton title={loading ? "جاري تحميل العروض" : "تحديث العروض"} disabled={loading || actionId!==null} onPress={fetchOffers}/>
           {errorText ? <ThemedText>{errorText}</ThemedText> : offers.length === 0 ? (
             <ShafaqCard variant="elevated" style={styles.card}>
               <ThemedText style={styles.cardTitle}>لا توجد مهام جديدة حالياً</ThemedText>
               <ThemedText style={styles.cardDesc}>
-                ستظهر هنا طلبات التوصيل الجاهزة للاستلام فور توفرها في نطاق منطقتك الجغرافية.
+                ستظهر هنا طلبات التوصيل الجاهزة للاستلام عند إرسال عروض جديدة لك
               </ThemedText>
             </ShafaqCard>
           ) : (

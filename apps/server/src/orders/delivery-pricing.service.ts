@@ -104,6 +104,10 @@ export class DeliveryPricingService {
             .plus(distance.mul(perKm))
             .toDecimalPlaces(2);
 
+        if (!deliveryFee.isFinite() || deliveryFee.greaterThan('9999999999.99')) {
+            throw new ServiceUnavailableException('Pricing configuration exceeds supported currency limits');
+        }
+
         return {
             supported: true,
             distance,
@@ -129,7 +133,7 @@ export class DeliveryPricingService {
         try {
             const value = new Prisma.Decimal(raw);
 
-            if (value.isNegative()) {
+            if (!value.isFinite() || value.isNegative() || value.greaterThan('9999999999.99')) {
                 throw new Error('negative');
             }
 

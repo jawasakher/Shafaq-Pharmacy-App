@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import { ThemedText } from '@/components/themed-text';
-import { getPrescription, pickPrescriptionAsset, privateImageSource, PrescriptionPickerError, reuploadPrescription, reviewPrescription, uploadPrescriptionForOrder, type Prescription } from '@/services/prescriptions';
+import { getPrescription, pickPrescriptionAsset, privateImageSource, PrescriptionPickerError, releasePrescriptionPickerCache, reuploadPrescription, reviewPrescription, uploadPrescriptionForOrder, type Prescription, type PrescriptionAsset } from '@/services/prescriptions';
 
 const statusText: Record<Prescription['status'], string> = {
     PENDING_UPLOAD: 'بانتظار رفع الوصفة', UPLOADED: 'الوصفة بانتظار المراجعة', UNDER_REVIEW: 'الوصفة قيد المراجعة',
@@ -111,18 +111,41 @@ export function CustomerPrescriptionCard({ orderId, required = false }: { orderI
     const markViewed = useCallback(() => {}, []);
     useFocusEffect(useCallback(() => clearImage, [clearImage]));
     const needsUpload = (!prescription && required) || prescription?.status === 'REUPLOAD_REQUIRED' || prescription?.status === 'PENDING_UPLOAD';
-    const upload = async () => {
+    const [pendingAsset, setPendingAsset] = useState<PrescriptionAsset>();
+    const currentAsset = useRef<PrescriptionAsset | undefined>(undefined);
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; void releasePrescriptionPickerCache(currentAsset.current); currentAsset.current = undefined; };
+    }, []);
+    const replaceAsset = useCallback((asset: PrescriptionAsset | undefined) => {
+        const previous = currentAsset.current;
+        currentAsset.current = asset;
+        if (mounted.current) setPendingAsset(asset);
+        if (previous && previous.uri !== asset?.uri) void releasePrescriptionPickerCache(previous);
+    }, []);
+    // A lost upload response may have succeeded. Refreshing confirmed metadata
+    // is sufficient to retire the pending selection without guessing or duplicate writes.
+    useEffect(() => {
+        if (!loading && prescription && !needsUpload && currentAsset.current) replaceAsset(undefined);
+    }, [loading, prescription, needsUpload, replaceAsset]);
+    const upload = async (retry = false) => {
         if (inFlight.current || !needsUpload) return;
         inFlight.current = true; setBusy(true); setError('');
         try {
-            const asset = await pickPrescriptionAsset();
+            const asset = retry ? currentAsset.current : await pickPrescriptionAsset();
             if (!asset) return;
+            if (!mounted.current) { await releasePrescriptionPickerCache(asset); return; }
+            replaceAsset(asset);
             if (prescription?.status === 'REUPLOAD_REQUIRED') await reuploadPrescription(prescription.id, asset);
             else await uploadPrescriptionForOrder(orderId, asset);
-            clearImage(); await load();
+            replaceAsset(undefined); // A 2xx upload response is authoritative.
+            if (mounted.current) { clearImage(); await load(); }
         } catch (error) {
-            setError(error instanceof PrescriptionPickerError ? error.message : 'تعذر تأكيد رفع الوصفة حدّثي الحالة قبل إعادة المحاولة');
-        } finally { inFlight.current = false; setBusy(false); }
+            // Preserve the exact image for an explicit retry unless the user
+            // discards/replaces it or leaves the screen. No background cleanup.
+            if (mounted.current) setError(error instanceof PrescriptionPickerError ? error.message : 'تعذر تأكيد رفع الوصفة حدّثي الحالة قبل إعادة المحاولة');
+        } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
     };
     return <View style={styles.container}>
         <ThemedText style={styles.title}>الوصفة الطبية</ThemedText>
@@ -133,7 +156,9 @@ export function CustomerPrescriptionCard({ orderId, required = false }: { orderI
             {prescription?.downloadUrl && <Button title={imageVisible ? 'إخفاء الصورة' : 'عرض صورة الوصفة'} disabled={busy}
                 onPress={() => setImageVisible(!imageVisible)} />}
             {imageVisible && prescription?.downloadUrl && prescription.latestVersion && <PrivateImage url={prescription.downloadUrl} version={prescription.latestVersion.version} onViewed={markViewed} onFailed={showError} />}
-            {needsUpload && <Button title={busy ? 'جاري الرفع' : 'اختيار صورة الوصفة ورفعها'} disabled={busy} onPress={() => void upload()} />}
+            {needsUpload && <Button title={busy ? 'جاري الرفع' : pendingAsset ? 'اختيار صورة بديلة' : 'اختيار صورة الوصفة ورفعها'} disabled={busy} onPress={() => void upload()} />}
+            {needsUpload && pendingAsset && <><Button title="إعادة محاولة رفع الصورة" disabled={busy} onPress={() => void upload(true)} />
+                <Button title="إلغاء اختيار الصورة" disabled={busy} onPress={() => replaceAsset(undefined)} /></>}
         </>}
         <Button title="تحديث حالة الوصفة" onPress={() => { clearImage(); void load(); }} disabled={busy || loading} />
     </View>;

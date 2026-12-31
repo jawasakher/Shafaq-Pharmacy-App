@@ -5,6 +5,8 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Patch,
+  Param,
   Query,
   Req,
   UseGuards,
@@ -49,6 +51,30 @@ export class UpdatesController {
     };
   }
 
+  @Get('notifications')
+  @UseGuards(IdentityGuard)
+  async listNotifications(@Req() req: AuthenticatedRequest, @Query('cursor') cursor?: string, @Query('limit') limit?: string) {
+    return { success: true, requestId: crypto.randomUUID(), data: await this.updatesService.listNotifications(req.user!.id,cursor,limit) };
+  }
+
+  @Patch('notifications/:id/read')
+  @UseGuards(IdentityGuard)
+  async markNotificationRead(@Req() req: AuthenticatedRequest,@Param('id') id:string) {
+    return {success:true,requestId:crypto.randomUUID(),data:await this.updatesService.markNotificationRead(req.user!.id,id)};
+  }
+
+  @Get('devices/notification-preference')
+  @UseGuards(IdentityGuard)
+  async getNotificationPreference(@Req() request: AuthenticatedRequest) {
+    return { success: true, data: await this.updatesService.getNotificationPreference(request.user!.id) };
+  }
+
+  @Patch('devices/notification-preference')
+  @UseGuards(IdentityGuard)
+  async setNotificationPreference(@Req() request: AuthenticatedRequest, @Body() body: {enabled?: unknown}) {
+    return { success: true, data: await this.updatesService.setNotificationPreference(request.user!.id,body?.enabled) };
+  }
+
   @Post('devices/push-token')
   @HttpCode(HttpStatus.OK)
   @UseGuards(IdentityGuard)
@@ -59,7 +85,7 @@ export class UpdatesController {
     const data = await this.updatesService.registerPushToken(
       request.user?.id,
       body.token,
-      body.platform || 'android',
+      body.platform,
     );
 
     return {

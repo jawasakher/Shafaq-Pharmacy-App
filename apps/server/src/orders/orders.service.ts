@@ -2,12 +2,17 @@ import {
     BadRequestException,
     ConflictException,
     Injectable,
+    Logger,
+    OnApplicationBootstrap,
+    OnModuleDestroy,
     NotFoundException,
+    ServiceUnavailableException,
 } from '@nestjs/common';
 import { OrderStatus, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { DeliveryPricingService } from './delivery-pricing.service.js';
 import { PharmacyQuoteDto } from './dto/pharmacy-quote.dto.js';
@@ -18,33 +23,81 @@ import {
 } from './transfer.config.js';
 
 @Injectable()
-export class OrdersService {
+export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
+    private readonly logger = new Logger(OrdersService.name);
+    private expiryTimer?: ReturnType<typeof setInterval>;
+    private expirySweep?: Promise<void>;
+
     constructor(
         private readonly prisma: PrismaService,
         private readonly deliveryPricing: DeliveryPricingService,
         private readonly orderState: OrderStateService,
     ) {}
 
+    onApplicationBootstrap() {
+        // Tests invoke the bounded sweep explicitly rather than rely on wall-clock timers.
+        if (process.env.NODE_ENV === 'test') return;
+        this.expiryTimer = setInterval(() => {
+            if (this.expirySweep) return;
+            this.expirySweep = this.reconcileExpiredTransfers()
+                .catch(() => this.logger.warn('Transfer expiry reconciliation could not complete'))
+                .finally(() => { this.expirySweep = undefined; });
+        }, 30_000);
+        this.expiryTimer.unref();
+    }
+
+    async onModuleDestroy() {
+        if (this.expiryTimer) clearInterval(this.expiryTimer);
+        await this.expirySweep;
+    }
+
+    async reconcileExpiredTransfers() {
+        const cutoff = new Date();
+        const expired = await this.prisma.pharmacyAssignment.findMany({
+            where: { status: 'OFFERED', expiredAt: { lte: cutoff }, order: { status: 'PHARMACY_REVIEWING' } },
+            orderBy: [{ expiredAt: 'asc' }, { id: 'asc' }], take: 100,
+            select: { id: true, orderId: true },
+        });
+        // Multiple backend instances may select the same IDs. The order row
+        // lock + conditional assignment update allows exactly one progression.
+        for (const offer of expired) {
+            try {
+                await this.prisma.$transaction(async tx => {
+                    await this.lockOrder(tx, offer.orderId);
+                    const changed = await tx.pharmacyAssignment.updateMany({
+                        where: { id: offer.id, status: 'OFFERED', expiredAt: { lte: cutoff }, order: { status: 'PHARMACY_REVIEWING' } },
+                        data: { status: 'EXPIRED' },
+                    });
+                    if (changed.count === 1) await this.advanceTransferAfterOfferEnd(tx, offer.orderId);
+                });
+            } catch {
+                // A failed row rolls back and remains visible for the next sweep.
+                // Do not leak IDs or clinical data to operational logs.
+                this.logger.warn('One transfer expiry could not be reconciled');
+            }
+        }
+    }
+
     async createOrder(customerId: string, dto: CreateOrderDto, idempotencyKey: string | undefined) {
         if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
             throw new BadRequestException('A valid Idempotency-Key header is required');
         }
-        if (dto.requiresPrescription !== undefined && typeof dto.requiresPrescription !== 'boolean') {
+        if (dto?.requiresPrescription !== undefined && typeof dto.requiresPrescription !== 'boolean') {
             throw new BadRequestException('requiresPrescription must be a boolean');
         }
-        if (!dto.items?.length) throw new BadRequestException('Order must contain at least one medicine');
-        if (dto.items.some(item => !item.medicineName?.trim() || !Number.isInteger(item.quantity) || item.quantity < 1)) {
+        if (!dto || !Array.isArray(dto.items) || !dto.items.length) throw new BadRequestException('Order must contain at least one medicine');
+        if (dto.items.some(item => !item || typeof item.medicineName !== 'string' || !item.medicineName.trim() || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 2147483647)) {
             throw new BadRequestException('Order must contain valid medicine items');
         }
         const payload = {
             pharmacyId: dto.pharmacyId,
-            deliveryAddress: dto.deliveryAddress?.trim(),
+            deliveryAddress: typeof dto.deliveryAddress === 'string' ? dto.deliveryAddress.trim() : '',
             deliveryLatitude: dto.deliveryLatitude,
             deliveryLongitude: dto.deliveryLongitude,
             items: dto.items.map(item => ({ medicineName: item.medicineName.trim(), quantity: item.quantity })),
             requiresPrescription: dto.requiresPrescription === true,
         };
-        if (!payload.deliveryAddress ||
+        if (typeof payload.pharmacyId !== 'string' || !payload.pharmacyId.trim() || !payload.deliveryAddress ||
             typeof payload.deliveryLatitude !== 'string' || !payload.deliveryLatitude.trim() ||
             typeof payload.deliveryLongitude !== 'string' || !payload.deliveryLongitude.trim() ||
             !Number.isFinite(Number(payload.deliveryLatitude)) ||
@@ -67,6 +120,12 @@ export class OrdersService {
                 if (prior.requestFingerprint !== fingerprint) throw new ConflictException('Idempotency-Key already used for a different order');
                 return this.getOrderForResponse(tx, prior.id);
             }
+            if (await tx.orderSubmissionAbandonment.findUnique({
+                where: { customerId_idempotencyKey: { customerId, idempotencyKey } },
+                select: { customerId: true },
+            })) throw new ConflictException('Order submission key was abandoned');
+            // Serialize new admission with pharmacy OPEN/CLOSED and approval changes.
+            await tx.$queryRaw`SELECT "id" FROM "Pharmacy" WHERE "id" = ${dto.pharmacyId} FOR UPDATE`;
             const pharmacy = await tx.pharmacy.findUnique({
                 where: { id: dto.pharmacyId }, select: { approvalStatus: true, operationalStatus: true },
             });
@@ -103,12 +162,23 @@ export class OrdersService {
         stateHistory: { orderBy: { timestamp: 'asc' }, select: { previousState: true, newState: true, timestamp: true } },
     } as const;
 
-    async listCustomerOrders(customerId: string) {
-        const orders = await this.prisma.order.findMany({
-            where: { customerId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            include: this.customerOrderInclude,
-        });
-        return { items: orders.map(order => this.toOrderResponse(order)) };
+    async listCustomerOrders(customerId: string, cursor?: string, rawLimit?: string, status?: string) {
+        const limit = rawLimit === undefined ? 30 : Number(rawLimit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100 || (cursor !== undefined && !/^[a-zA-Z0-9-]{1,64}$/.test(cursor)) || (status && !Object.values(OrderStatus).includes(status as OrderStatus))) throw new BadRequestException('Invalid order page');
+        const where = {customerId,...(status ? {status:status as OrderStatus} : {})};
+        return this.prisma.$transaction(async tx => {
+            if (cursor && !await tx.order.findFirst({where:{...where,id:cursor},select:{id:true}})) throw new NotFoundException('Order page not found');
+            const rows = await tx.order.findMany({where,orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit+1,
+                ...(cursor ? {cursor:{id:cursor},skip:1} : {}), include:this.customerOrderInclude});
+            const page=rows.slice(0,limit);
+            return {items:page.map(order=>this.toOrderResponse(order)),nextCursor:rows.length>limit ? page[page.length-1].id : null};
+        },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+    }
+
+    async customerAssignmentHistory(customerId:string,orderId:string) {
+        const order=await this.prisma.order.findFirst({where:{id:orderId,customerId},select:{assignments:{orderBy:[{createdAt:'asc'},{id:'asc'}],select:{id:true,orderId:true,pharmacyId:true,status:true,offeredAt:true,activatedAt:true,expiredAt:true,pharmacy:{select:{id:true,name:true}}}}}});
+        if(!order)throw new NotFoundException('Order not found');
+        return order.assignments;
     }
 
     async getCustomerOrder(customerId: string, orderId: string) {
@@ -129,7 +199,32 @@ export class OrdersService {
         return order;
     }
 
+    async abandonSubmission(customerId: string, key: string | undefined) {
+        if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(key)) throw new BadRequestException('Idempotency-Key is required');
+        return this.prisma.$transaction(async tx => {
+            // Same lock as createOrder: either observe the submitted order or
+            // reserve its unused key forever. A delayed request cannot slip between.
+            await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${customerId} FOR UPDATE`;
+            const owner = await tx.user.findUnique({ where: { id: customerId }, select: { role: true } });
+            if (owner?.role !== 'CUSTOMER') throw new BadRequestException('Only customers can reconcile orders');
+            const prior = await tx.order.findUnique({
+                where: { customerId_idempotencyKey: { customerId, idempotencyKey: key } },
+                select: { id: true, status: true },
+            });
+            if (prior) return { outcome: 'SUBMITTED' as const, orderId: prior.id };
+            await tx.orderSubmissionAbandonment.upsert({
+                where: { customerId_idempotencyKey: { customerId, idempotencyKey: key } },
+                create: { customerId, idempotencyKey: key },
+                update: {},
+            });
+            return { outcome: 'ABANDONED' as const };
+        });
+    }
+
     async advancePreparation(orderId: string, actorUserId: string, to: 'PHARMACY_PREPARING' | 'READY_FOR_PICKUP', requestId?: string) {
+        // Provider proof and fee settlement semantics are not approved. Only the
+        // guarded isolated test mode may exercise synthetic paid fixtures.
+        requireVerifiedSettlement();
         return this.prisma.$transaction(async tx => {
             await this.lockOrder(tx, orderId);
             const order = await tx.order.findUnique({
@@ -180,16 +275,11 @@ export class OrdersService {
                 throw new NotFoundException('Pharmacy assignment not found');
             }
 
-            await this.requireTransferMembership(
-                tx,
-                reference.pharmacyId,
-                actorUserId,
-            );
-
             // Serialize competing acceptances for the same order before reading
             // current assignment/order status. A stale competing offer must not
             // transfer responsibility again after another pharmacy won.
             await this.lockOrder(tx, reference.orderId);
+            await this.requireTransferMembership(tx, reference.pharmacyId, actorUserId);
             const assignment = await tx.pharmacyAssignment.findUniqueOrThrow({
                 where: { id: assignmentId },
                 select: { id: true, orderId: true, pharmacyId: true, status: true, expiredAt: true },
@@ -547,7 +637,7 @@ export class OrdersService {
         actorUserId: string,
         requestId?: string,
     ) {
-        return this.prisma.$transaction(async (tx) => {
+        const result = await this.prisma.$transaction(async (tx) => {
             const assignment = await tx.pharmacyAssignment.findUnique({
                 where: { id: assignmentId },
                 select: {
@@ -563,14 +653,10 @@ export class OrdersService {
                 throw new NotFoundException('Pharmacy assignment not found');
             }
 
-            await this.requireTransferMembership(
-                tx,
-                assignment.pharmacyId,
-                actorUserId,
-            );
-
             await this.lockOrder(tx, assignment.orderId);
-            if (assignment.status !== 'OFFERED') {
+            await this.requireTransferMembership(tx, assignment.pharmacyId, actorUserId);
+            const currentAssignment = await tx.pharmacyAssignment.findUniqueOrThrow({ where: { id: assignment.id }, select: { status: true, expiredAt: true } });
+            if (currentAssignment.status !== 'OFFERED') {
                 throw new ConflictException(
                     'Pharmacy assignment is not available for rejection',
                 );
@@ -588,9 +674,11 @@ export class OrdersService {
                 );
             }
 
+            const now = new Date();
+            const expired = currentAssignment.expiredAt && currentAssignment.expiredAt <= now;
             const rejected = await tx.pharmacyAssignment.updateMany({
                 where: { id: assignment.id, status: 'OFFERED' },
-                data: { status: 'REJECTED', rejectedAt: new Date() },
+                data: expired ? { status: 'EXPIRED' } : { status: 'REJECTED', rejectedAt: now },
             });
 
             if (rejected.count !== 1) {
@@ -604,10 +692,13 @@ export class OrdersService {
                 requestId,
             );
 
+            if (expired) return null;
             return tx.pharmacyAssignment.findUniqueOrThrow({
                 where: { id: assignment.id },
             });
         });
+        if (result === null) throw new ConflictException('Pharmacy assignment offer has expired');
+        return result;
     }
 
     async startPharmacyReview(
@@ -768,8 +859,10 @@ export class OrdersService {
                         quote.unitPrice,
                     );
 
-                const totalPrice =
-                    unitPrice.mul(orderItem.quantity);
+                const totalPrice = unitPrice.mul(orderItem.quantity);
+                if (unitPrice.decimalPlaces() > 2 || unitPrice.greaterThan('9999999999.99') || totalPrice.greaterThan('9999999999.99')) {
+                    throw new BadRequestException('Medicine price must fit the currency precision and total limits');
+                }
 
                 await tx.orderItem.update({
                     where: { id: orderItem.id },
@@ -873,6 +966,10 @@ export class OrdersService {
                     pricing.deliveryFee,
                 );
 
+            if (totalAmount.greaterThan('9999999999.99') || !totalAmount.isFinite()) {
+                throw new BadRequestException('Order total exceeds supported currency limits');
+            }
+
             await tx.order.update({
                 where: { id: order.id },
                 data: {
@@ -950,6 +1047,10 @@ export class OrdersService {
                         id: true,
                         customerId: true,
                         status: true,
+                        medicineSubtotal: true, deliveryFee: true, totalAmount: true,
+                        pricingOriginPharmacyId: true, pricingSupported: true, pricingQuoteAt: true,
+                        items: { select: { quantity: true, status: true, unitPrice: true, totalPrice: true } },
+                        prescription: { select: { status: true } }, requiresPrescription: true,
                     },
                 });
 
@@ -970,6 +1071,22 @@ export class OrdersService {
                 throw new ConflictException(
                     'Order is not awaiting customer price confirmation',
                 );
+            }
+
+            if (decision === 'ACCEPT') {
+                const assignment = await this.getActiveAssignment(tx, order.id);
+                const pharmacy = await tx.pharmacy.findUnique({ where: { id: assignment.pharmacyId }, select: { approvalStatus: true } });
+                const validItems = order.items.length > 0 && order.items.every(item =>
+                    item.status === 'AVAILABLE' && item.unitPrice !== null && item.totalPrice !== null &&
+                    !item.unitPrice.isNegative() && item.unitPrice.mul(item.quantity).equals(item.totalPrice));
+                const subtotal = order.items.reduce((sum, item) => sum.plus(item.totalPrice ?? 0), new Prisma.Decimal(0));
+                if (!validItems || !order.medicineSubtotal || !order.deliveryFee || !order.totalAmount ||
+                    order.deliveryFee.isNegative() || !subtotal.equals(order.medicineSubtotal) ||
+                    !subtotal.plus(order.deliveryFee).equals(order.totalAmount) || !order.pricingQuoteAt || !order.pricingSupported ||
+                    order.pricingOriginPharmacyId !== assignment.pharmacyId || pharmacy?.approvalStatus !== 'APPROVED' ||
+                    ((order.requiresPrescription || order.prescription) && order.prescription?.status !== 'ACCEPTED')) {
+                    throw new ConflictException('Order has no valid authoritative final quote');
+                }
             }
 
             const nextStatus =
@@ -1040,6 +1157,8 @@ export class OrdersService {
         pharmacyId: string,
         userId: string,
     ) {
+        await tx.$queryRaw`SELECT "id" FROM "Pharmacy" WHERE "id" = ${pharmacyId} FOR SHARE`;
+        await tx.$queryRaw`SELECT "id" FROM "PharmacyMember" WHERE "pharmacyId" = ${pharmacyId} AND "userId" = ${userId} FOR SHARE`;
         const membership = await tx.pharmacyMember.findFirst({
             where: {
                 pharmacyId,
@@ -1106,7 +1225,10 @@ export class OrdersService {
                 members: {
                     some: {
                         status: 'ACTIVE',
-                        role: { in: ['OWNER', 'PHARMACIST'] },
+                        OR: [
+                            { role: 'OWNER', user: { role: 'OWNER' } },
+                            { role: 'PHARMACIST', user: { role: 'PHARMACIST' } },
+                        ],
                     },
                 },
             },
@@ -1144,6 +1266,10 @@ export class OrdersService {
                 metadata: {
                     transferRadiusKm: TRANSFER_RADIUS_KM,
                 },
+            });
+            await tx.pharmacyAssignment.updateMany({
+                where: { id: current.id, status: 'ACTIVE' },
+                data: { status: 'CANCELLED', cancelledAt: new Date() },
             });
             return tx.order.findUniqueOrThrow({
                 where: { id: order.id },
@@ -1222,7 +1348,7 @@ export class OrdersService {
         quoteItems: PharmacyQuoteDto['items'],
     ) {
         if (
-            !quoteItems ||
+            !Array.isArray(quoteItems) ||
             quoteItems.length !== orderItems.length
         ) {
             throw new BadRequestException(
@@ -1236,6 +1362,9 @@ export class OrdersService {
         const quotedIds = new Set<string>();
 
         for (const item of quoteItems) {
+            if (!item || typeof item.available !== 'boolean' || typeof item.orderItemId !== 'string') {
+                throw new BadRequestException('Invalid item availability');
+            }
             if (quotedIds.has(item.orderItemId)) {
                 throw new BadRequestException(
                     'Duplicate order item in pharmacy quote',

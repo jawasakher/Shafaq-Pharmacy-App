@@ -5,6 +5,7 @@ import {
   Get,
   ServiceUnavailableException,
   Headers,
+  Header,
   Post,
   Req,
   UnauthorizedException,
@@ -73,6 +74,7 @@ export class IdentityController {
     };
   }
 
+  @Header('Cache-Control', 'no-store')
   @Post('auth/otp/verify')
   async verifyOtp(
     @Body()
@@ -197,8 +199,12 @@ export class IdentityController {
   }
 
   @UseGuards(MfaIdentityGuard)
+  @Header('Cache-Control', 'no-store')
   @Post('auth/mfa/setup')
-  async setupMfa(@Req() request: { user: { id: string } }) {
+  async setupMfa(
+    @Req() request: { user: { id: string } },
+    @Headers('authorization') authorization?: string,
+  ) {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: request.user.id },
     });
@@ -211,15 +217,16 @@ export class IdentityController {
       throw new ForbiddenException('MFA is already enabled on this account');
     }
 
-    const plainSecret = this.totp.generateSecret();
-    const encryptedSecret = this.totp.encryptSecret(plainSecret);
-
-    const updated = await this.prisma.user.updateMany({
-      where: { id: user.id, role: 'ADMIN', mfaEnabled: false },
-      data: { mfaSecret: encryptedSecret, mfaLastCounter: null },
-    });
-    if (updated.count !== 1)
-      throw new ForbiddenException('MFA is already enabled');
+    const candidate = this.totp.encryptSecret(this.totp.generateSecret());
+    const token = authorization?.startsWith('Bearer ')
+      ? authorization.slice('Bearer '.length).trim()
+      : '';
+    const encryptedSecret = await this.sessions.prepareEnrollment(
+      token,
+      user.id,
+      candidate,
+    );
+    const plainSecret = this.totp.decryptSecret(encryptedSecret);
 
     const otpauthUri = this.totp.getTotpUri(plainSecret, user.phone);
 
@@ -233,6 +240,7 @@ export class IdentityController {
   }
 
   @UseGuards(MfaIdentityGuard)
+  @Header('Cache-Control', 'no-store')
   @Post('auth/mfa/enable')
   async enableMfa(
     @Req() request: { user: { id: string } },
@@ -247,15 +255,15 @@ export class IdentityController {
       throw new ForbiddenException('MFA is already enabled on this account');
     }
 
-    if (!user.mfaSecret) {
-      throw new UnauthorizedException('MFA secret is not generated');
-    }
-
-    const plainSecret = this.totp.decryptSecret(user.mfaSecret);
-    const counter = this.totp.verifiedCounter(plainSecret, body.code);
     const token = authorization?.startsWith('Bearer ')
       ? authorization.slice('Bearer '.length).trim()
       : '';
+    const encryptedSecret = await this.sessions.enrollmentSecret(
+      token,
+      user.id,
+    );
+    const plainSecret = this.totp.decryptSecret(encryptedSecret);
+    const counter = this.totp.verifiedCounter(plainSecret, body.code);
     if (counter === null) {
       await this.sessions.recordMfaFailure(token);
       throw new UnauthorizedException('Invalid MFA code');
@@ -263,7 +271,7 @@ export class IdentityController {
     const session = await this.sessions.promotePreMfa(
       token,
       user.id,
-      user.mfaSecret,
+      encryptedSecret,
       counter,
       true,
     );
@@ -283,6 +291,7 @@ export class IdentityController {
   }
 
   @UseGuards(MfaIdentityGuard)
+  @Header('Cache-Control', 'no-store')
   @Post('auth/mfa/verify')
   async verifyMfa(
     @Req() request: { user: { id: string } },
@@ -330,6 +339,16 @@ export class IdentityController {
     };
   }
 
+  @UseGuards(MfaIdentityGuard)
+  @Post('auth/mfa/cancel')
+  async cancelMfa(@Headers('authorization') authorization?: string) {
+    const token = authorization?.startsWith('Bearer ')
+      ? authorization.slice('Bearer '.length).trim()
+      : '';
+    await this.sessions.revoke(token);
+    return { success: true, data: null };
+  }
+
   @UseGuards(IdentityGuard)
   @Get('me')
   async me(@Req() request: { user: { id: string } }) {
@@ -359,16 +378,8 @@ export class IdentityController {
       ? authorization.slice('Bearer '.length).trim()
       : '';
 
-    if (token) {
-      await this.sessions.revoke(token);
-      try {
-        await this.prisma.deviceToken.deleteMany({
-          where: { userId: request.user.id },
-        });
-      } catch {
-        // Safe to ignore if no tokens
-      }
-    }
+    if (!token) throw new UnauthorizedException('Authentication required');
+    await this.sessions.revokeAuthenticatedSession(token, request.user.id);
 
     return {
       success: true,

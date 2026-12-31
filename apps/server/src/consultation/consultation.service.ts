@@ -231,6 +231,7 @@ export class ConsultationService {
         select: {
           id: true,
           pharmacyId: true,
+          customerId: true,
           status: true,
           pharmacistId: true,
         },
@@ -274,6 +275,8 @@ export class ConsultationService {
           assignedByUserId: userId,
         },
       });
+      await tx.notification.create({data:{userId:consultation.customerId,type:'CONSULTATION_STATUS',title:'تحديث الاستشارة',body:'تم تعيين صيدلي للاستشارة'}});
+      if (pharmacistId !== userId) await tx.notification.create({data:{userId:pharmacistId,type:'CONSULTATION_STATUS',title:'تحديث الاستشارة',body:'تم تعيين استشارة لك داخل شفق'}});
       return tx.consultation.findUniqueOrThrow({
         where: { id: consultation.id },
         select: metadataSelect,
@@ -369,10 +372,13 @@ export class ConsultationService {
           'IN_PROGRESS',
         );
       }
-      return tx.chatMessage.create({
+      const message = await tx.chatMessage.create({
         data: { consultationId, senderId: userId, content: content.trim() },
         select: messageSelect,
       });
+      const recipient = role === 'CUSTOMER' ? consultation.pharmacistId : consultation.customerId;
+      if (recipient && (role !== 'CUSTOMER' || (consultation.pharmacyId && (await this.eligiblePharmacies(tx,recipient,'PHARMACIST')).includes(consultation.pharmacyId)))) await tx.notification.create({data:{userId:recipient,type:'CONSULTATION_MESSAGE',title:'رسالة جديدة',body:'لديك تحديث في الاستشارة داخل شفق'}});
+      return message;
     });
   }
 
@@ -432,6 +438,8 @@ export class ConsultationService {
           where: { consultationId, unassignedAt: null },
           data: { unassignedAt: new Date(), reason: 'CUSTOMER_CANCELLED' },
         });
+      const recipient = role === 'CUSTOMER' ? consultation.pharmacistId : consultation.customerId;
+      if (recipient && (role !== 'CUSTOMER' || (consultation.pharmacyId && (await this.eligiblePharmacies(tx,recipient,'PHARMACIST')).includes(consultation.pharmacyId)))) await tx.notification.create({data:{userId:recipient,type:'CONSULTATION_STATUS',title:'تحديث الاستشارة',body:'تغيرت حالة الاستشارة يمكنك متابعتها داخل شفق'}});
       return tx.consultation.findUniqueOrThrow({
         where: { id: consultationId },
         select: metadataSelect,

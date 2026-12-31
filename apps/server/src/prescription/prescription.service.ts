@@ -7,6 +7,7 @@ import {
     NotFoundException,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReviewPrescriptionDto } from './dto/review-prescription.dto.js';
 import {
@@ -79,6 +80,7 @@ export class PrescriptionService {
                     // claim that a different image was attached. Compare bytes on the server.
                     if (existing?.version === 1 && existing.mimeType === file.mimetype &&
                         existing.sizeBytes === file.buffer.byteLength &&
+                        (existing.contentSha256 === null || this.digest(file.buffer) === existing.contentSha256) &&
                         (await this.storage.read(existing.storageKey)).equals(file.buffer)) {
                         return this.toResponse(current.prescription);
                     }
@@ -97,6 +99,7 @@ export class PrescriptionService {
                                 originalFileName: this.safeOriginalFileName(file.originalname),
                                 mimeType: file.mimetype,
                                 sizeBytes: stored.sizeBytes,
+                                contentSha256: this.digest(file.buffer),
                                 uploadedByUserId: customerId,
                                 status: 'UPLOADED',
                             },
@@ -107,7 +110,7 @@ export class PrescriptionService {
                 return this.toResponse(prescription);
             });
         } catch (error) {
-            if (stored) await this.storage.delete(stored.storageKey);
+            if (stored) await this.cleanupUnreferencedUpload(stored.storageKey);
             throw error;
         }
     }
@@ -170,6 +173,7 @@ export class PrescriptionService {
                                 originalFileName: this.safeOriginalFileName(file.originalname),
                                 mimeType: file.mimetype,
                                 sizeBytes: stored.sizeBytes,
+                                contentSha256: this.digest(file.buffer),
                                 uploadedByUserId: customerId,
                                 status: 'UPLOADED',
                             },
@@ -186,7 +190,7 @@ export class PrescriptionService {
                 return this.toResponse(updated);
             });
         } catch (error) {
-            await this.storage.delete(stored.storageKey);
+            await this.cleanupUnreferencedUpload(stored.storageKey);
             throw error;
         }
     }
@@ -322,11 +326,31 @@ export class PrescriptionService {
             }
             await this.assertReadAccess(prescription.order, actorUserId, actorRole, tx);
             try {
-                return { bytes: await this.storage.read(signed.storageKey), storageKey: signed.storageKey };
+                const version = prescription.versions[0];
+                const bytes = await this.storage.read(signed.storageKey);
+                if (bytes.length !== version.sizeBytes || (version.contentSha256 !== null && this.digest(bytes) !== version.contentSha256) ||
+                    !this.hasValidImageSignature(bytes, version.mimeType)) {
+                    throw new Error('Stored prescription integrity check failed');
+                }
+                return { bytes, storageKey: signed.storageKey };
             } catch {
                 throw new NotFoundException('Prescription file is unavailable');
             }
         });
+    }
+
+    private digest(bytes: Buffer) { return createHash('sha256').update(bytes).digest('hex'); }
+
+    private async cleanupUnreferencedUpload(storageKey: string) {
+        // Transaction errors can be ambiguous (e.g. connection lost while the
+        // database committed). Never remove a file merely because an exception
+        // was raised. If the database cannot confirm no reference, retain the
+        // private orphan for an explicitly approved reconciliation procedure.
+        try {
+            if (!(await this.prisma.prescriptionVersion.findFirst({ where: { storageKey }, select: { id: true } }))) {
+                await this.storage.delete(storageKey);
+            }
+        } catch { /* No destructive fallback and never mask the original failure. */ }
     }
 
     private async lockOrder(tx: Prisma.TransactionClient, orderId: string) {

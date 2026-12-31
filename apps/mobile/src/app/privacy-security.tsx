@@ -1,4 +1,5 @@
 import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
+import { registerForPushNotificationsAsync, setNotificationPreference, syncNotificationPreference, type PrivacyPreferences } from '@/lib/notifications';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -17,22 +18,41 @@ type InfoType = 'data' | 'consultation' | null;
 export default function PrivacySecurityScreen() {
   const [locationEnabled, setLocationEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [savingNotifications, setSavingNotifications] = useState(true);
+  const [notificationMessage, setNotificationMessage] = useState('');
   const [activeInfo, setActiveInfo] = useState<InfoType>(null);
 
   useEffect(() => {
-    let active = true;
-    void readAccountRecord<{location:boolean;notifications:boolean}>('privacy').then(saved => {
-      if (!active) return;
-      setLocationEnabled(Boolean(saved?.location));
-      setNotificationsEnabled(Boolean(saved?.notifications));
-    }).catch(() => { /* permissions remain disabled */ });
-    return () => {active = false;};
-  }, []);
+    let active=true;
+    void readAccountRecord<PrivacyPreferences>('privacy').then(async saved=>{
+      if(!active)return;
+      setLocationEnabled(Boolean(saved?.location));setNotificationsEnabled(Boolean(saved?.notifications)&&!saved?.unsubscribePending);
+      const enabled=await syncNotificationPreference();if(active)setNotificationsEnabled(enabled);
+    }).catch(()=>{if(active)setNotificationMessage('تعذر تأكيد إعداد الإشعارات من الخادم تحقق من الشبكة');}).finally(()=>{if(active)setSavingNotifications(false);});
+    return()=>{active=false;};
+  },[]);
   const handleLocationChange = async (value: boolean) => {
-    try { await writeAccountRecord('privacy', {location:value, notifications:notificationsEnabled}); setLocationEnabled(value); } catch { }
+    try {
+      const stored = await readAccountRecord<PrivacyPreferences>('privacy');
+      await writeAccountRecord('privacy', {...stored, location:value, notifications:Boolean(stored?.notifications)});
+      setLocationEnabled(value);
+    } catch { }
   };
   const handleNotificationsChange = async (value: boolean) => {
-    try { await writeAccountRecord('privacy', {location:locationEnabled, notifications:value}); setNotificationsEnabled(value); } catch { }
+    if (savingNotifications) return;
+    setSavingNotifications(true);setNotificationMessage('');
+    if (!value) setNotificationsEnabled(false);
+    try {
+      await setNotificationPreference(value);
+      setNotificationsEnabled(value);
+      if (!value) setNotificationMessage('تم إيقاف اشتراك الإشعارات على الخادم لجميع أجهزة الحساب');
+      else {
+        const result = await registerForPushNotificationsAsync();
+        setNotificationMessage(result === 'registered' ? 'تم تأكيد اشتراك الجهاز' : result === 'test_disabled' ? 'تم حفظ التفضيل لن تُرسل إشعارات فعلية في هذه البيئة' : 'تم حفظ الموافقة لكن لم يتم تأكيد اشتراك الجهاز تحقق من إذن الإشعارات والاتصال');
+      }
+    } catch {
+      setNotificationMessage(value ? 'تعذر تأكيد الاشتراك حاول مجدداً' : 'أوقف العرض محلياً لكن لم يتأكد إلغاء اشتراك الخادم أعد المحاولة عند توفر الشبكة');
+    } finally {setSavingNotifications(false);}
   };
 
   const closeInfo = () => {
@@ -105,6 +125,8 @@ export default function PrivacySecurityScreen() {
 
             <Switch
               value={notificationsEnabled}
+              accessibilityLabel="إشعارات الجهاز"
+              disabled={savingNotifications}
               onValueChange={handleNotificationsChange}
               trackColor={{
                 false: '#D7F3F7',
@@ -113,6 +135,8 @@ export default function PrivacySecurityScreen() {
               thumbColor="#45B8CC"
             />
           </View>
+          {!!notificationMessage && <Text style={{textAlign:'right',color:'#16485C',padding:12}}>{notificationMessage}</Text>}
+          {!!notificationMessage && !notificationsEnabled && <TouchableOpacity onPress={() => void handleNotificationsChange(false)} disabled={savingNotifications} style={{padding:12}}><Text style={{textAlign:'right',color:'#087EA4'}}>إعادة تأكيد إيقاف الاشتراك</Text></TouchableOpacity>}
         </View>
 
         <View style={styles.section}>

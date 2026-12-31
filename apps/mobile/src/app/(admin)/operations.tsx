@@ -1,173 +1,31 @@
-import { useCallback, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback,useRef,useState } from 'react';
+import { Pressable,RefreshControl,ScrollView,StyleSheet,View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
-
 import { ShafaqCard } from '@/components/ui/shafaq-card';
+import { PrimaryButton } from '@/components/ui/primary-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { apiRequest } from '@/services/api-client';
-
-type DeliveryItem = {
-  id: string;
-  orderId: string;
-  status: string;
-  driver?: {
-    id: string;
-    availability: string;
-    currentLocation?: {
-      recordedAt: string;
-    };
-  };
-};
-
-export default function AdminOperationsScreen() {
-  const [deliveries, setDeliveries] = useState<DeliveryItem[]>([]);
-  const [loading, setLoading] = useState(false);
-
-  const fetchDeliveries = async () => {
-    try {
-      setLoading(true);
-      const res = await apiRequest<{
-        success: boolean;
-        data: { items: DeliveryItem[] };
-      }>('/admin/deliveries');
-
-      if (res.success && res.data?.items) {
-        setDeliveries(res.data.items);
-      }
-    } catch {
-      // Ignore load error if offline
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useFocusEffect(
-    useCallback(() => {
-      fetchDeliveries();
-    }, [])
-  );
-
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          refreshControl={
-            <RefreshControl refreshing={loading} onRefresh={fetchDeliveries} />
-          }
-        >
-          <View style={styles.header}>
-            <ThemedText style={styles.title}>المراقبة التشغيلية للتوصيل</ThemedText>
-            <ThemedText style={styles.subtitle}>متابعة حالة الشحنات وتحديثات الموفرين</ThemedText>
-          </View>
-
-          {deliveries.length === 0 ? (
-            <ShafaqCard variant="elevated" style={styles.emptyCard}>
-              <ThemedText style={styles.emptyTitle}>لا توجد عملية توصيل نشطة حالياً</ThemedText>
-              <ThemedText style={styles.emptyDesc}>
-                تظهر هنا تحديثات الطلبات المسندة لسائقين أثناء مرحلة الاستلام والتسليم.
-              </ThemedText>
-            </ShafaqCard>
-          ) : (
-            <View style={styles.list}>
-              {deliveries.map((item) => (
-                <ShafaqCard key={item.id} variant="elevated" style={styles.card}>
-                  <View style={styles.row}>
-                    <ThemedText style={styles.titleText}>شحنة #{item.id.slice(0, 8)}</ThemedText>
-                    <ThemedText style={styles.statusBadge}>{item.status}</ThemedText>
-                  </View>
-
-                  <ThemedText style={styles.subText}>طلب رقم: {item.orderId.slice(0, 8)}</ThemedText>
-
-                  {item.driver?.currentLocation?.recordedAt && (
-                    <ThemedText style={styles.timeText}>
-                      آخر تحديث للموقع: {new Date(item.driver.currentLocation.recordedAt).toLocaleTimeString('ar-SY')}
-                    </ThemedText>
-                  )}
-                </ShafaqCard>
-              ))}
-            </View>
-          )}
-        </ScrollView>
-      </SafeAreaView>
-    </ThemedView>
-  );
+import { adminRows,changeApproval,changePharmacyOperation,type AdminSection,type AdminRow } from '@/services/admin';
+import { useAdminResource } from '@/hooks/use-admin-resource';
+const sections:[AdminSection,string][]=[['deliveries','التوصيل'],['transfers','الإسنادات'],['consultations','الاستشارات'],['pharmacies','الصيدليات'],['drivers','السائقون'],['orders','الطلبات'],['users','المستخدمون']];
+type Action='APPROVED'|'REJECTED'|'SUSPENDED'|'open'|'close';
+const labels:Record<Action,string>={APPROVED:'اعتماد',REJECTED:'رفض',SUSPENDED:'تعليق',open:'فتح',close:'إغلاق'};
+const statusLabels:Record<string,string>={PENDING_APPROVAL:'بانتظار الاعتماد',APPROVED:'معتمد',REJECTED:'مرفوض',SUSPENDED:'معلق',OPEN:'مفتوح',CLOSED:'مغلق',OFFLINE:'غير متاح',AVAILABLE:'متاح',BUSY:'مشغول'};
+const display=(status?:string)=>status?statusLabels[status]??status:'—';
+function actions(section:AdminSection,row:AdminRow):Action[]{if(section!=='pharmacies'&&section!=='drivers')return[];if(section==='drivers'&&row.availability==='BUSY')return[];if(row.approvalStatus==='PENDING_APPROVAL')return['APPROVED','REJECTED'];if(row.approvalStatus==='SUSPENDED')return['APPROVED'];if(row.approvalStatus==='APPROVED')return section==='pharmacies'?['SUSPENDED',row.operationalStatus==='OPEN'?'close':'open']:['SUSPENDED'];return[];}
+export default function AdminOperationsScreen(){
+  const [section,setSection]=useState<AdminSection>('deliveries'),[page,setPage]=useState(1),[confirmation,setConfirmation]=useState<{row:AdminRow;action:Action}|null>(null),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);const pending=useRef(false);
+  const load=useCallback((signal:AbortSignal)=>adminRows(section,page,signal),[section,page]);const {value,loading,error,refresh}=useAdminResource(load);
+  const change=async()=>{if(!confirmation||pending.current)return;const {row,action}=confirmation;pending.current=true;setBusy(true);setNotice('');try{const result=action==='open'||action==='close'?await changePharmacyOperation(row.id,action):await changeApproval(section as 'pharmacies'|'drivers',row.id,action);if(!result.success)throw Error();setNotice('تم تحديث الحالة وتسجيل العملية');setConfirmation(null);refresh();}catch{setNotice('تعذر تأكيد العملية تحقق من الحالة الحالية قبل المحاولة مجدداً');setConfirmation(null);refresh();}finally{pending.current=false;setBusy(false);}};
+  return <ThemedView style={styles.container}><SafeAreaView style={{flex:1}}><ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh}/>}>
+    <ThemedText style={styles.title}>المراقبة والعمليات الإدارية</ThemedText><View style={styles.nav}>{sections.map(([key,label])=><Pressable key={key} disabled={busy} onPress={()=>{setSection(key);setPage(1);setConfirmation(null);setNotice('');}} style={[styles.chip,key===section&&styles.active]}><ThemedText style={styles.label}>{label}</ThemedText></Pressable>)}</View>
+    {section==='users'&&<ThemedText style={styles.sub}>بيانات تعريفية للعرض فقط إدارة تغيير الأدوار تتطلب إجراءً معتمداً</ThemedText>}
+    {section==='consultations'&&<ThemedText style={styles.sub}>حالة الاستشارات فقط لا يمكن للإدارة قراءة المحادثات</ThemedText>}
+    {notice?<ThemedText accessibilityRole="alert" style={styles.sub}>{notice}</ThemedText>:null}
+    {loading?<ThemedText style={styles.sub}>جارٍ تحميل العمليات</ThemedText>:error?<><ThemedText accessibilityRole="alert" style={styles.error}>تعذر تحميل البيانات التشغيلية</ThemedText><PrimaryButton title="إعادة المحاولة" onPress={refresh}/></>:value?.items.length===0?<ThemedText style={styles.sub}>لا توجد سجلات في هذه الصفحة</ThemedText>:null}
+    {value?.items.map(row=><ShafaqCard key={row.id} variant="elevated" style={{gap:9}}><ThemedText style={styles.item}>{row.name||row.user?.name||row.pharmacy?.name||`سجل ${row.id.slice(0,8)}`}</ThemedText><ThemedText style={styles.sub}>{display(row.status||row.approvalStatus||row.role)} {row.operationalStatus||row.availability?`· ${display(row.operationalStatus||row.availability)}`:''}</ThemedText>{row.orderId?<ThemedText style={styles.sub}>طلب {row.orderId.slice(0,8)}</ThemedText>:null}{row.address?<ThemedText style={styles.sub}>{row.address}</ThemedText>:null}{row.pharmacist?.name?<ThemedText style={styles.sub}>الصيدلي المعين {row.pharmacist.name}</ThemedText>:null}{row.driver?.currentLocation?.recordedAt?<ThemedText style={styles.sub}>آخر تحديث {new Date(row.driver.currentLocation.recordedAt).toLocaleString('ar')}</ThemedText>:null}{section==='drivers'&&row.availability==='BUSY'?<ThemedText style={styles.sub}>يتعذر تغيير اعتماد سائق لديه التزامات نشطة</ThemedText>:null}<View style={styles.nav}>{actions(section,row).map(action=><Pressable key={action} disabled={busy} onPress={()=>setConfirmation({row,action})} style={styles.chip}><ThemedText style={styles.label}>{labels[action]}</ThemedText></Pressable>)}</View></ShafaqCard>)}
+    {confirmation&&<ShafaqCard variant="tinted" style={{gap:10}}><ThemedText style={styles.item}>تأكيد {labels[confirmation.action]} {confirmation.row.name||confirmation.row.user?.name||confirmation.row.id.slice(0,8)}</ThemedText><ThemedText style={styles.sub}>تحقق من استيفاء الشروط الإدارية قبل تأكيد الإجراء سيُسجّل في سجل التدقيق</ThemedText><PrimaryButton title="تأكيد العملية" disabled={busy} onPress={()=>void change()}/><Pressable disabled={busy} onPress={()=>setConfirmation(null)}><ThemedText style={styles.label}>تراجع</ThemedText></Pressable></ShafaqCard>}
+    {value&&<><ThemedText style={styles.sub}>الصفحة {value.pagination.totalPages?page:0} من {value.pagination.totalPages} · {value.pagination.total} سجل</ThemedText><View style={styles.nav}><PrimaryButton title="السابق" disabled={busy||page<=1} onPress={()=>{setConfirmation(null);setPage(p=>p-1);}}/><PrimaryButton title="التالي" disabled={busy||page>=value.pagination.totalPages} onPress={()=>{setConfirmation(null);setPage(p=>p+1);}}/></View></>}
+  </ScrollView></SafeAreaView></ThemedView>;
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F4FCFE',
-  },
-  safeArea: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 24,
-  },
-  header: {
-    marginBottom: 20,
-    alignItems: 'flex-end',
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#16485C',
-    textAlign: 'right',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 13,
-    color: '#688795',
-    textAlign: 'right',
-  },
-  emptyCard: {
-    paddingVertical: 36,
-    alignItems: 'center',
-  },
-  emptyTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#16485C',
-    marginBottom: 6,
-  },
-  emptyDesc: {
-    fontSize: 13,
-    color: '#688795',
-    textAlign: 'center',
-  },
-  list: {
-    gap: 12,
-  },
-  card: {
-    borderColor: '#D9EEF4',
-    gap: 6,
-  },
-  row: {
-    flexDirection: 'row-reverse',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  titleText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#16485C',
-  },
-  statusBadge: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#19A9CC',
-  },
-  subText: {
-    fontSize: 13,
-    color: '#688795',
-    textAlign: 'right',
-  },
-  timeText: {
-    fontSize: 11,
-    color: '#94a3b8',
-    textAlign: 'right',
-  },
-});
+const styles=StyleSheet.create({container:{flex:1,backgroundColor:'#F4FCFE'},content:{padding:24,gap:12},title:{fontSize:22,fontWeight:'800',color:'#16485C',textAlign:'right'},sub:{fontSize:13,color:'#688795',textAlign:'right'},item:{fontSize:16,fontWeight:'800',color:'#16485C',textAlign:'right'},error:{color:'#A93636',textAlign:'right'},nav:{flexDirection:'row-reverse',flexWrap:'wrap',gap:8},chip:{padding:10,borderRadius:12,backgroundColor:'#DDF3F7'},active:{borderWidth:2,borderColor:'#45B8CC'},label:{color:'#16485C',fontWeight:'700',textAlign:'right'}});

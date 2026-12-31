@@ -30,6 +30,7 @@ describe('release provider safety', () => {
     expect(await service.sendVerifiedReleaseOnce('v1.2.3',artifact)).toEqual({sent:0,failures:0});
     expect(await service.sendVerifiedReleaseOnce('v1.2.3',artifact)).toEqual({sent:0,failures:0,duplicate:true});
     expect(prisma.deviceToken.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.deviceToken.findMany).toHaveBeenCalledWith({where:{user:{notificationOptIn:true},consentGrantedAt:{not:null}}});
     await expect(service.sendVerifiedReleaseOnce('v1.2.3','https://untrusted.invalid/app.apk')).rejects.toMatchObject({status:503});
     expect(prisma.auditLog.create).toHaveBeenCalledTimes(2);
   });

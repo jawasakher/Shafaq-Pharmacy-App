@@ -1,5 +1,7 @@
 
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useState, useCallback, useRef } from 'react';
+import { apiRequest } from '@/services/api-client';
 import {
   ScrollView,
   StyleSheet,
@@ -8,32 +10,31 @@ import {
   View,
 } from 'react-native';
 
-type NotificationItem = {
-  id: string;
-  title: string;
-  message: string;
-  time: string;
-  unread: boolean;
-};
-
-const notifications: NotificationItem[] = [
-  {
-    id: '1',
-    title: 'تحديث طلبك',
-    message: 'طلبك قيد مراجعة الصيدلية',
-    time: 'منذ قليل',
-    unread: true,
-  },
-  {
-    id: '2',
-    title: 'مرحبًا بك في شَفَق',
-    message: 'يمكنك الآن طلب الأدوية والاستفادة من الاستشارة الصيدلانية',
-    time: 'اليوم',
-    unread: false,
-  },
-];
+type NotificationItem = { id:string; title:string; body:string; createdAt:string; isRead:boolean; readAt:string|null; type:string };
+type Page = { items: NotificationItem[]; nextCursor: string | null };
 
 export default function NotificationsScreen() {
+  const [notifications,setNotifications]=useState<NotificationItem[]>([]);
+  const [cursor,setCursor]=useState<string|null>(null);
+  const [error,setError]=useState('');
+  const [loading,setLoading]=useState(false);
+  const generation=useRef(0);
+  const load=useCallback(async (next?:string) => {
+    const id=++generation.current;setLoading(true);setError('');
+    try {
+      const res=await apiRequest<{data:Page}>(`/notifications?limit=30${next ? `&cursor=${encodeURIComponent(next)}` : ''}`);
+      if(generation.current!==id)return;
+      setNotifications(prev=>next?[...prev,...res.data.items]:res.data.items);setCursor(res.data.nextCursor);
+    } catch { if(generation.current===id)setError('تعذر تحميل الإشعارات تحقق من الاتصال'); }
+    finally {if(generation.current===id)setLoading(false);}
+  },[]);
+  useFocusEffect(useCallback(()=>{void load();return()=>{++generation.current;setNotifications([]);setCursor(null);};},[load]));
+  const markRead=async(item:NotificationItem)=>{
+    if(item.isRead)return;
+    const id=generation.current;
+    try {const res=await apiRequest<{data:{isRead:boolean;readAt:string}}>(`/notifications/${encodeURIComponent(item.id)}/read`,{method:'PATCH'});if(generation.current===id)setNotifications(prev=>prev.map(x=>x.id===item.id?{...x,...res.data}:x));}
+    catch {if(generation.current===id)setError('تعذر تأكيد قراءة الإشعار');}
+  };
   return (
     <View style={styles.container}>
       <ScrollView
@@ -59,12 +60,15 @@ export default function NotificationsScreen() {
         </View>
 
         <View style={styles.list}>
+          {loading && <Text style={{textAlign:'right'}}>جار تحميل الإشعارات</Text>}
+          {!!error && <TouchableOpacity onPress={()=>void load()}><Text style={{textAlign:'right',color:'#A33'}}>{error} اضغط لإعادة المحاولة</Text></TouchableOpacity>}
+          {!loading && !error && !notifications.length && <Text style={{textAlign:'right'}}>لا توجد إشعارات حالياً</Text>}
           {notifications.map((notification) => (
-            <View
+            <TouchableOpacity onPress={()=>void markRead(notification)} accessibilityRole="button"
               key={notification.id}
               style={[
                 styles.notificationCard,
-                notification.unread && styles.unreadCard,
+                !notification.isRead && styles.unreadCard,
               ]}
             >
               <View style={styles.iconContainer}>
@@ -77,21 +81,22 @@ export default function NotificationsScreen() {
                     {notification.title}
                   </Text>
 
-                  {notification.unread && (
+                  {!notification.isRead && (
                     <View style={styles.unreadDot} />
                   )}
                 </View>
 
                 <Text style={styles.message}>
-                  {notification.message}
+                  {notification.body}
                 </Text>
 
                 <Text style={styles.time}>
-                  {notification.time}
+                  {new Date(notification.createdAt).toLocaleString('ar')}
                 </Text>
               </View>
-            </View>
+            </TouchableOpacity>
           ))}
+          {cursor && <TouchableOpacity onPress={()=>void load(cursor)} disabled={loading}><Text style={{textAlign:'center',padding:12}}>عرض المزيد</Text></TouchableOpacity>}
         </View>
 
         <View style={styles.infoCard}>

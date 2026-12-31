@@ -44,3 +44,7 @@ foreground location during the trip. Polling shows backend status. Exception
 resolution and reassignment require formally approved admin/custody business
 rules and remain blocked, not bypassed. Driver reports and cash exceptions
 preserve BUSY ownership and unresolved financial state.
+
+Final release gate: this workflow's fulfillment and monetary transitions
+are restricted to verified isolated synthetic test databases until the
+provider/settlement ambiguity is resolved. See FINAL-payment-delivery-release-gate.md.

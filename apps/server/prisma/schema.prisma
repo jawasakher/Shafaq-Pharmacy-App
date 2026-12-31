@@ -194,6 +194,7 @@ model User {
   mfaSecret  String?
   mfaEnabled Boolean  @default(false)
   mfaLastCounter Int?
+  notificationOptIn Boolean @default(false)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -201,6 +202,7 @@ model User {
   addresses           Address[]
   sessions            AuthSession[]
   orders              Order[]
+  abandonedOrderSubmissions OrderSubmissionAbandonment[]
 
   prescriptionVersionsUploaded PrescriptionVersion[] @relation("PrescriptionVersionUploader")
   prescriptionVersionsReviewed PrescriptionVersion[] @relation("PrescriptionVersionReviewer")
@@ -225,6 +227,7 @@ model DeviceToken {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   token     String   @unique
   platform  String
+  consentGrantedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -265,6 +268,7 @@ model AuthSession {
   revokedAt DateTime?
   mfaVerifiedAt DateTime?
   mfaAttempts Int @default(0)
+  mfaSetupSecret String?
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
 
@@ -341,6 +345,7 @@ model Address {
   address   String
   latitude  Decimal     @db.Decimal(10, 7)
   longitude Decimal     @db.Decimal(10, 7)
+  isDefault Boolean     @default(false)
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
 
@@ -390,6 +395,16 @@ model Order {
   @@index([customerId, createdAt])
   @@index([pharmacyId, status])
   @@index([status, createdAt])
+}
+
+// A reconciled, abandoned key must never be accepted by a delayed submission.
+model OrderSubmissionAbandonment {
+  customerId     String
+  customer       User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  idempotencyKey String   @db.VarChar(128)
+  abandonedAt    DateTime @default(now())
+
+  @@id([customerId, idempotencyKey])
 }
 
 model OrderItem {
@@ -451,6 +466,7 @@ model PrescriptionVersion {
   originalFileName String
   mimeType         String
   sizeBytes        Int
+  contentSha256    String?            @db.VarChar(64)
   uploadedByUserId String
   uploadedByUser   User         @relation("PrescriptionVersionUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
   uploadedAt       DateTime     @default(now())

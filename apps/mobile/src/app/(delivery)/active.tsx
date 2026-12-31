@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
@@ -34,18 +34,21 @@ export default function DeliveryActiveScreen() {
   const [error, setError] = useState('');
   const [otp, setOtp] = useState('');
   const [cash, setCash] = useState('');
+  const requestId = useRef(0);
+  const [confirmation,setConfirmation] = useState<'exception'|'cash-exception'|'complete'|null>(null);
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true); setError('');
     try {
       const result = await apiRequest<{success: boolean; data: Trip | null}>('/driver/active');
-      setTrip(result.data);
-    } catch { setError('تعذر جلب الرحلة يرجى إعادة المحاولة'); }
-    finally { setLoading(false); }
+      if (requestId.current === request) setTrip(result.data);
+    } catch { if(requestId.current === request){setTrip(null);setOtp('');setCash('');setConfirmation(null);setError('تعذر جلب الرحلة يرجى إعادة المحاولة');} }
+    finally { if(requestId.current === request)setLoading(false); }
   }, []);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useFocusEffect(useCallback(() => { void load();return()=>{++requestId.current;setTrip(null);setOtp('');setCash('');setConfirmation(null);}; }, [load]));
   const action = async (path: string, body?: object) => {
     if (!trip || busy) return;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setConfirmation(null);
     try {
       await apiRequest(`/driver/deliveries/${trip.id}/${path}`, {method: 'POST', body: JSON.stringify(body ?? {})});
       setOtp(''); setCash(''); await load();
@@ -65,13 +68,14 @@ export default function DeliveryActiveScreen() {
   return <ThemedView style={styles.container}><SafeAreaView style={{flex:1}}>
     <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={load}/>}>
       <ThemedText style={styles.title}>التوصيل النشط</ThemedText>
+      <PrimaryButton title={loading ? 'جاري التحديث' : 'تحديث الرحلة'} onPress={load} disabled={loading || busy}/>
       {error ? <ThemedText style={styles.error}>{error}</ThemedText> : null}
       {!trip ? <ShafaqCard><ThemedText>لا توجد رحلة توصيل نشطة</ThemedText></ShafaqCard> :
         <ShafaqCard><ThemedText style={styles.heading}>{labels[trip.status] || trip.status}</ThemedText>
           <ThemedText>من {trip.pickupAddress}</ThemedText><ThemedText>إلى {trip.dropoffAddress}</ThemedText>
           <ThemedText>أجرة التوصيل {trip.order.deliveryFee} {trip.order.currency}</ThemedText>
           {['ON_THE_WAY','ARRIVING_SOON','OTP_PENDING'].includes(trip.status) && <PrimaryButton title="إرسال موقعي الحالي" disabled={busy} onPress={sendLocation}/>}
-          {!['CASH_PENDING','EXCEPTION','DELIVERED','COMPLETED'].includes(trip.status) && <PrimaryButton title="تعذر إكمال التوصيل" disabled={busy} onPress={() => action('exception',{reason:'UNABLE_TO_COMPLETE'})}/>}
+          {!['CASH_PENDING','EXCEPTION','DELIVERED','COMPLETED'].includes(trip.status) && <PrimaryButton title="تعذر إكمال التوصيل" disabled={busy} onPress={() => setConfirmation('exception')}/>}
           {steps[trip.status] && <PrimaryButton title={steps[trip.status].label} disabled={busy} onPress={() => action('status',{status:steps[trip.status].target})}/>}
           {trip.status === 'HANDOVER_PENDING' && <PrimaryButton title="تأكيد استلام الدواء" disabled={busy} onPress={() => action('pickup')}/>}
           {trip.status === 'ARRIVED_AT_PHARMACY' && <PrimaryButton title="تحديث تأكيد الصيدلية" onPress={load}/>}
@@ -81,9 +85,14 @@ export default function DeliveryActiveScreen() {
           </View>}
           {trip.status === 'CASH_PENDING' && <View>
             <ThemedText>الأجرة المستحقة {trip.cashCollection?.expectedAmount} {trip.order.currency}</ThemedText>
-            <TextInput value={cash} onChangeText={setCash} keyboardType="decimal-pad" placeholder="المبلغ المستلم فعلياً" style={styles.input}/>
-            <PrimaryButton title="تأكيد الأجرة وإنهاء الرحلة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => action('complete',{receivedAmount:Number(cash)})}/>
-            <PrimaryButton title="الإبلاغ عن أجرة غير مكتملة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => action('cash-exception',{receivedAmount:Number(cash)})}/>
+            <TextInput value={cash} onChangeText={value=>{setConfirmation(null);setCash(value);}} keyboardType="decimal-pad" placeholder="المبلغ المستلم فعلياً" style={styles.input}/>
+            <PrimaryButton title="تأكيد الأجرة وإنهاء الرحلة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('complete')}/>
+            <PrimaryButton title="الإبلاغ عن أجرة غير مكتملة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('cash-exception')}/>
+          </View>}
+          {confirmation && <View>
+            <ThemedText>{confirmation === 'complete' ? 'هل تؤكد استلام الأجرة المدخلة وإغلاق الرحلة؟' : 'سيبقى الطلب غير مكتمل حتى مراجعة المشكلة، هل تؤكد الإبلاغ؟'}</ThemedText>
+            <PrimaryButton title="تأكيد العملية" disabled={busy} onPress={()=>confirmation==='exception'?action('exception',{reason:'UNABLE_TO_COMPLETE'}):action(confirmation,{receivedAmount:Number(cash)})}/>
+            <PrimaryButton title="العودة دون تنفيذ" disabled={busy} onPress={()=>setConfirmation(null)}/>
           </View>}
         </ShafaqCard>}
     </ScrollView></SafeAreaView></ThemedView>;

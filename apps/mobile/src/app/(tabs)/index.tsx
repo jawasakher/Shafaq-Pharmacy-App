@@ -1,6 +1,6 @@
-import { readAccountRecord, type SavedAddress } from '@/lib/account-storage';
+import { listAddresses, type Address } from '@/services/addresses';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -11,19 +11,25 @@ import { useOrderDraft } from '@/lib/order-draft';
 
 export default function HomeScreen() {
   const draft = useOrderDraft();
-  const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
+  const [savedAddress, setSavedAddress] = useState<Address | null>(null);
 
+  const [addressError, setAddressError] = useState(false);
+  const addressRequest = useRef(0);
   const loadSavedAddress = useCallback(async () => {
+    const id=++addressRequest.current;
+    setAddressError(false);
     try {
-      setSavedAddress(await readAccountRecord<SavedAddress>('address'));
+      const items=await listAddresses();
+      if(addressRequest.current===id)setSavedAddress(items.find(item=>item.isDefault)??items[0]??null);
     } catch {
-      setSavedAddress(null);
+      if(addressRequest.current===id){setSavedAddress(null);setAddressError(true);}
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadSavedAddress();
+      void loadSavedAddress();
+      return ()=>{++addressRequest.current;setSavedAddress(null);};
     }, [loadSavedAddress]),
   );
 
@@ -40,6 +46,8 @@ export default function HomeScreen() {
 
               <Pressable
                 onPress={() => router.push('/notifications')}
+                accessibilityRole="button"
+                accessibilityLabel="فتح الإشعارات"
                 style={styles.locationBadge}
               >
                 <ThemedText style={styles.locationIcon}>
@@ -78,6 +86,7 @@ export default function HomeScreen() {
               <Pressable
                   onPress={() => {
                     if (draft.isRestoring) return;
+                    if (draft.restoreFailed) { router.push('/(tabs)/orders'); return; }
                     if (draft.medicines.length && draft.pharmacy && draft.location) router.push({pathname:'/order-review', params:{pharmacyId:draft.pharmacy.id}});
                     else router.push('/medicine-request');
                   }}
@@ -94,7 +103,7 @@ export default function HomeScreen() {
 
                 <View style={styles.buttonContent}>
                   <ThemedText style={styles.primaryButtonTitle}>
-                    {draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
+                    {draft.restoreFailed ? 'راجعي طلباتك قبل إنشاء طلب جديد' : draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
                   </ThemedText>
 
                   <ThemedText style={styles.primaryButtonText}>
@@ -138,7 +147,7 @@ export default function HomeScreen() {
                   </ThemedText>
 
                   <ThemedText style={styles.locationText}>
-                    {savedAddress ? savedAddress.address : 'لم تقم بحفظ عنوان توصيل بعد'}
+                    {addressError ? 'تعذر تحميل عنوان التوصيل' : savedAddress ? savedAddress.address : 'لم تقم بحفظ عنوان توصيل بعد'}
                   </ThemedText>
                 </View>
 
