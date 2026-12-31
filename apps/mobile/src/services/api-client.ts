@@ -1,50 +1,20 @@
-import { getAuthToken, logout } from "../lib/auth";
-import { API_BASE_URL } from "./api";
+import { expireSession, getAuthToken } from '../lib/auth';
+import { API_BASE_URL } from './api';
+import { ApiError, requestJson, type TransportOptions } from './api-transport';
+export { ApiError } from './api-transport';
 
-type ApiRequestOptions = RequestInit & {
-  token?: string;
-};
+type ApiRequestOptions = TransportOptions & { anonymous?: boolean };
 
-export async function apiRequest<T>(
-  path: string,
-  options: ApiRequestOptions = {},
-): Promise<T> {
-  let { token, headers, ...requestOptions } = options;
-
-  if (!token) {
-    try {
-      token = (await getAuthToken()) || undefined;
-    } catch {
-      // Ignore storage read errors
+export async function apiRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { token: suppliedToken, anonymous, ...requestOptions } = options;
+  const token = anonymous ? undefined : suppliedToken ?? (await getAuthToken()) ?? undefined;
+  try {
+    return await requestJson<T>(API_BASE_URL, path, { ...requestOptions, token });
+  } catch (error) {
+    // Only invalidate the same active session: an old request must not log out a newly signed in user.
+    if (error instanceof ApiError && error.status === 401 && token && !suppliedToken) {
+      await expireSession(token);
     }
+    throw error;
   }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...requestOptions,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...headers,
-    },
-  });
-
-  if (response.status === 401) {
-    try {
-      await logout();
-    } catch {
-      // Ignore storage clear errors
-    }
-  }
-
-  if (!response.ok) {
-    const errorText = await response.text();
-
-    throw new Error(
-      errorText || `API request failed with status ${response.status}`,
-    );
-  }
-
-  return response.json() as Promise<T>;
 }
-
-

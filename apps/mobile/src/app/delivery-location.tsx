@@ -1,32 +1,38 @@
 
 import { router } from 'expo-router';
 import * as Location from 'expo-location';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
 
 export default function DeliveryLocationScreen() {
+    const [loading, setLoading] = useState(false);
     const handleContinue = async () => {
+        if (loading) return;
+        setLoading(true);
         try {
-            const { status } =
-                await Location.requestForegroundPermissionsAsync();
+            const saved = await readAccountRecord<{location:boolean;notifications:boolean}>('privacy');
+            if (saved && !saved.location) {
+                Alert.alert('مشاركة الموقع متوقفة', 'يمكنك تفعيلها من إعدادات الخصوصية أو إدخال عنوانك يدوياً');
+                return;
+            }
+            const { status } = await Location.requestForegroundPermissionsAsync();
 
             if (status !== 'granted') {
+                Alert.alert('إذن الموقع غير متاح', 'يمكنك اختيار الصيدلية وإدخال عنوان التوصيل يدوياً');
                 return;
             }
 
+            await writeAccountRecord('privacy', {location:true, notifications:Boolean(saved?.notifications)});
             const location = await Location.getCurrentPositionAsync({
                 accuracy: Location.Accuracy.High,
             });
 
             const { latitude, longitude } = location.coords;
-
-            console.log('Shafaq user location:', {
-                latitude,
-                longitude,
-            });
 
             router.push({
                 pathname: '/pharmacies',
@@ -35,9 +41,9 @@ export default function DeliveryLocationScreen() {
                     longitude: longitude.toString(),
                 },
             });
-        } catch (error) {
-            console.error('Location error:', error);
-        }
+        } catch {
+            Alert.alert('تعذر تحديد الموقع', 'تحقق من إعدادات الموقع أو تابع بإدخال عنوانك يدوياً');
+        } finally { setLoading(false); }
     };
 
     return (
@@ -77,6 +83,7 @@ export default function DeliveryLocationScreen() {
 
                     <Pressable
                         onPress={handleContinue}
+                        disabled={loading}
                         hitSlop={8}
                         style={({ pressed }) => [
                             styles.button,
@@ -84,13 +91,14 @@ export default function DeliveryLocationScreen() {
                         ]}
                     >
                         <ThemedText style={styles.buttonText}>
-                            تحديد الموقع والمتابعة
+                            {loading ? 'جار تحديد الموقع' : 'تحديد الموقع والمتابعة'}
                         </ThemedText>
 
                         <ThemedText style={styles.arrow}>
                             ←
                         </ThemedText>
                     </Pressable>
+                    <Pressable onPress={() => router.push('/pharmacies')} disabled={loading} style={{padding:18}}><ThemedText style={{textAlign:'center',color:'#16485C'}}>المتابعة بإدخال العنوان يدوياً</ThemedText></Pressable>
 
                 </View>
             </SafeAreaView>

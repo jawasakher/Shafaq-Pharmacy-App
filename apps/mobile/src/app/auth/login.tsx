@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import {
   Alert,
@@ -26,20 +26,22 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [step, setStep] = useState<'request' | 'verify'>('request');
+  const [step, setStep] = useState<'request' | 'verify' | 'mfa'>('request');
+  const [preMfa, setPreMfa] = useState<{ token: string; setupRequired: boolean } | null>(null);
+  const [setupKey, setSetupKey] = useState<string>();
+  const [mfaCode, setMfaCode] = useState('');
   const [loading, setLoading] = useState(false);
 
   const roleTitle =
-    role === 'pharmacist'
+    role === 'admin' ? 'الإدارة' : role === 'pharmacist'
       ? 'الصيدلية'
       : role === 'delivery'
       ? 'خدمة التوصيل'
       : 'المستخدم';
 
   const roleIcon =
-    role === 'pharmacist'
+    role === 'admin' ? '◇' : role === 'pharmacist'
       ? '💊'
       : role === 'delivery'
       ? '🚚'
@@ -59,14 +61,13 @@ export default function LoginScreen() {
     const rawEmail = email.trim();
     const rawUsername = username.trim();
     const rawPhone = phone.trim();
-    const rawPassword = password.trim();
 
     if (!rawEmail || !rawEmail.includes('@')) {
       Alert.alert('تنبيه', 'يرجى إدخال البريد الإلكتروني بشكل صحيح');
       return;
     }
 
-    if (!rawUsername) {
+    if ((!role || role === 'customer') && !rawUsername) {
       Alert.alert('تنبيه', 'يرجى إدخال اسم المستخدم');
       return;
     }
@@ -76,18 +77,14 @@ export default function LoginScreen() {
       return;
     }
 
-    if (!rawPassword) {
-      Alert.alert('تنبيه', 'يرجى إدخال كلمة المرور');
-      return;
-    }
-
     const formattedPhone = formatPhoneNumber(rawPhone);
-    const requestPurpose = role === 'pharmacist' || role === 'delivery' ? 'INTERNAL' : 'CUSTOMER';
+    const requestPurpose = ['pharmacist', 'delivery', 'admin'].includes(role || '') ? 'INTERNAL' : 'CUSTOMER';
 
     try {
       setLoading(true);
       await apiRequest('/auth/otp/request', {
         method: 'POST',
+        anonymous: true,
         body: JSON.stringify({
           email: rawEmail,
           username: rawUsername,
@@ -116,16 +113,19 @@ export default function LoginScreen() {
     try {
       setLoading(true);
 
-      const requestPurpose = role === 'pharmacist' || role === 'delivery' ? 'INTERNAL' : 'CUSTOMER';
+      const requestPurpose = ['pharmacist', 'delivery', 'admin'].includes(role || '') ? 'INTERNAL' : 'CUSTOMER';
 
       const res = await apiRequest<{
         success: boolean;
         data: {
           user: { id: string; name: string; phone: string; role: string };
           session: { token: string };
+          requiresMfa?: boolean;
+          setupRequired?: boolean;
         };
       }>('/auth/otp/verify', {
         method: 'POST',
+        anonymous: true,
         body: JSON.stringify({
           email: email.trim(),
           username: username.trim(),
@@ -141,6 +141,7 @@ export default function LoginScreen() {
           'pharmacist': 'PHARMACIST',
           'delivery': 'DRIVER',
           'customer': 'CUSTOMER',
+          'admin': 'ADMIN',
         };
 
         const expectedRole = requestedRoleMap[role || 'customer'];
@@ -151,25 +152,52 @@ export default function LoginScreen() {
           return;
         }
 
+        if (serverRole === 'ADMIN') {
+          if (!res.data.requiresMfa) throw new Error('يلزم التحقق الثنائي لدخول الإدارة');
+          setPreMfa({ token: res.data.session.token, setupRequired: Boolean(res.data.setupRequired) });
+          setCode('');
+          setStep('mfa');
+          return;
+        }
+
         await saveSession(res.data.session.token, {
           id: res.data.user.id,
-          name: username.trim() || res.data.user.name || formattedPhone,
+          name: res.data.user.name || formattedPhone,
           phone: res.data.user.phone,
+          role: serverRole,
         });
 
-        if (serverRole === 'PHARMACIST' || serverRole === 'OWNER') {
-          router.replace('/(pharmacist)/' as any);
-        } else if (serverRole === 'DRIVER') {
-          router.replace('/(delivery)/' as any);
-        } else {
-          router.replace('/(tabs)');
-        }
+
       }
     } catch (error: any) {
       Alert.alert('خطأ', error.message || 'رمز التحقق غير صحيح أو منتهي الصلاحية');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSetupMfa = async () => {
+    if (!preMfa || loading) return;
+    setLoading(true);
+    try {
+      const res = await apiRequest<{success:boolean; data:{secret:string}}>('/auth/mfa/setup', {method:'POST',token:preMfa.token});
+      if (!res.success || !res.data.secret) throw new Error('تعذر إعداد التحقق الثنائي');
+      setSetupKey(res.data.secret);
+    } catch (error) { Alert.alert('خطأ', error instanceof Error ? error.message : 'تعذر إعداد التحقق الثنائي'); }
+    finally { setLoading(false); }
+  };
+
+  const handleVerifyMfa = async () => {
+    if (!preMfa || loading || !/^\d{6}$/.test(mfaCode.trim())) return;
+    setLoading(true);
+    try {
+      const res = await apiRequest<{success:boolean; data:{user:{id:string;name:string;phone:string;role:string};session:{token:string}}}>(preMfa.setupRequired ? '/auth/mfa/enable' : '/auth/mfa/verify', {method:'POST',token:preMfa.token,body:JSON.stringify({code:mfaCode.trim()})});
+      if (!res.success || res.data.user.role !== 'ADMIN') throw new Error('لم يتم التحقق من صلاحيات الإدارة');
+      await saveSession(res.data.session.token, res.data.user);
+      setPreMfa(null); setMfaCode(''); setSetupKey(undefined);
+
+    } catch (error) { Alert.alert('خطأ', error instanceof Error ? error.message : 'تعذر التحقق'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -235,19 +263,6 @@ export default function LoginScreen() {
                   editable={step === 'request'}
                 />
 
-                {/* 4. Password */}
-                <ThemedText style={styles.label}>4. كلمة المرور</ThemedText>
-                <TextInput
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="••••••••"
-                  placeholderTextColor="#94a3b8"
-                  secureTextEntry
-                  style={styles.input}
-                  textAlign="right"
-                  editable={step === 'request'}
-                />
-
                 {/* OTP Code Step 2 */}
                 {step === 'verify' && (
                   <>
@@ -273,7 +288,7 @@ export default function LoginScreen() {
                     onPress={handleRequestOtp}
                     disabled={loading}
                   />
-                ) : (
+                ) : step === 'verify' ? (
                   <View style={{ gap: 12 }}>
                     <PrimaryButton
                       title={loading ? 'جاري التحقق...' : 'تسجيل الدخول'}
@@ -287,6 +302,20 @@ export default function LoginScreen() {
                         setCode('');
                       }}
                     />
+                  </View>
+                ) : (
+                  <View style={{ gap: 12 }}>
+                    <ThemedText style={styles.label}>التحقق الثنائي للإدارة</ThemedText>
+                    {preMfa?.setupRequired && !setupKey ? (
+                      <PrimaryButton title="إعداد تطبيق المصادقة" onPress={handleSetupMfa} disabled={loading} />
+                    ) : (
+                      <>
+                        {setupKey && <ThemedText selectable style={styles.label}>أضف مفتاح الإعداد إلى تطبيق المصادقة واحفظه بمكان آمن ثم أدخل الرمز {setupKey}</ThemedText>}
+                        <TextInput value={mfaCode} onChangeText={setMfaCode} keyboardType="number-pad" placeholder="رمز المصادقة المؤلف من ستة أرقام" style={styles.input} maxLength={6} />
+                        <PrimaryButton title="تأكيد التحقق" onPress={handleVerifyMfa} disabled={loading || mfaCode.trim().length !== 6} />
+                      </>
+                    )}
+                    <SecondaryButton title="العودة لتسجيل الدخول" onPress={() => {setPreMfa(null); setMfaCode(''); setSetupKey(undefined); setStep('request');}} />
                   </View>
                 )}
               </View>

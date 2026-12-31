@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readAccountRecord, type SavedAddress } from '@/lib/account-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
@@ -9,13 +9,6 @@ import {
     View,
 } from 'react-native';
 
-const ADDRESS_KEY = '@shafaq_address';
-
-type SavedAddress = {
-    address: string;
-    details: string;
-};
-
 export default function AddressesScreen() {
     const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
     const [loading, setLoading] = useState(true);
@@ -24,15 +17,9 @@ export default function AddressesScreen() {
         try {
             setLoading(true);
 
-            const storedAddress = await AsyncStorage.getItem(ADDRESS_KEY);
-
-            if (storedAddress) {
-                setSavedAddress(JSON.parse(storedAddress));
-            } else {
-                setSavedAddress(null);
-            }
+            setSavedAddress(await readAccountRecord<SavedAddress>('address'));
         } catch (error) {
-            console.log('Error loading address', error);
+            setSavedAddress(null);
         } finally {
             setLoading(false);
         }

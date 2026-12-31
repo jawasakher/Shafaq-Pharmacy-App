@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { writeAccountRecord } from '@/lib/account-storage';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import {
@@ -11,7 +11,6 @@ import {
     View,
 } from 'react-native';
 
-const ADDRESS_KEY = '@shafaq_address';
 
 export default function AddAddressScreen() {
     const [address, setAddress] = useState('');
@@ -29,10 +28,7 @@ export default function AddAddressScreen() {
                 details: details.trim(),
             };
 
-            await AsyncStorage.setItem(
-                ADDRESS_KEY,
-                JSON.stringify(savedAddress),
-            );
+            await writeAccountRecord('address', savedAddress);
 
             Alert.alert('تم الحفظ', 'تم حفظ عنوان التوصيل بنجاح', [
                 {
@@ -46,7 +42,7 @@ export default function AddAddressScreen() {
                 'حدث خطأ أثناء حفظ عنوان التوصيل',
             );
 
-            console.log('Error saving address', error);
+
         }
     };
 

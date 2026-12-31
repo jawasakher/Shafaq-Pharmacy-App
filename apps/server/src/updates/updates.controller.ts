@@ -9,6 +9,8 @@ import {
   Req,
   UseGuards,
   UnauthorizedException,
+  ServiceUnavailableException,
+  BadRequestException,
   Headers,
 } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
@@ -69,28 +71,24 @@ export class UpdatesController {
   @Post('app-updates/notify')
   @HttpCode(HttpStatus.OK)
   @UseGuards(InternalIdentityGuard, RolesGuard)
-  @Roles('ADMIN', 'OWNER')
+  @Roles('ADMIN')
   async triggerUpdateNotification(
     @Body() body: { version: string; releaseNotes: string; directApkUrl?: string }
   ) {
-    const data = await this.updatesService.sendReleaseNotification(
-      body.version,
-      body.releaseNotes,
-      body.directApkUrl
-    );
-
-    return {
-      success: true,
-      data,
-    };
+    // Notifications must originate from a signed, verified release event.
+    throw new ServiceUnavailableException('Direct release broadcasts are disabled');
   }
 
   @Post('webhooks/github')
   @HttpCode(HttpStatus.OK)
   async handleGitHubWebhook(
     @Headers('x-hub-signature-256') signature: string,
+    @Headers('x-github-event') event: string,
     @Req() req: RawBodyRequest<Request>,
   ) {
+    if (process.env.NODE_ENV !== 'production' || process.env.SHAFAQ_ENABLE_RELEASE_UPDATES !== 'true') {
+      throw new ServiceUnavailableException('External release notifications are disabled');
+    }
     const secret = process.env.GITHUB_WEBHOOK_SECRET;
     if (!secret) {
       throw new UnauthorizedException('Webhook secret not configured');
@@ -116,25 +114,19 @@ export class UpdatesController {
     }
 
     const body = req.body;
-
-    if (body.action === 'published' && body.release) {
-      const version = body.release.tag_name;
-      const releaseNotes = body.release.body || 'تحديث جديد متاح.';
-      let directApkUrl: string | undefined;
-
-      if (body.release.assets && Array.isArray(body.release.assets)) {
-        const apkAsset = body.release.assets.find((a: any) => a.name.endsWith('.apk'));
-        if (apkAsset) {
-          directApkUrl = apkAsset.browser_download_url;
-        }
-      }
-
-      await this.updatesService.sendReleaseNotification(
-        version,
-        releaseNotes,
-        directApkUrl
-      );
+    if (event !== 'release' || body?.repository?.full_name !== 'jawasakher/Shafaq-Pharmacy-App') {
+      throw new BadRequestException('Unexpected release event');
     }
+    if (body.action !== 'published' || body.release?.draft || body.release?.prerelease) return { success: true };
+    const release = body.release;
+    const version = release?.tag_name;
+    if (typeof version !== 'string' || !/^v\d+\.\d+\.\d+$/.test(version) || !Number.isSafeInteger(release?.id)) {
+      throw new BadRequestException('Invalid production release');
+    }
+    const artifactUrl = `https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/download/${version}/shafaq.apk`;
+    const apkAsset = release.assets?.find((a: {name?:string;state?:string;browser_download_url?:string}) => a.name === 'shafaq.apk' && a.state === 'uploaded' && a.browser_download_url === artifactUrl);
+    if (!apkAsset || !/^sha256:[a-f0-9]{64}$/i.test(apkAsset.digest ?? '')) throw new BadRequestException('Release artifact verification is incomplete');
+    await this.updatesService.sendVerifiedReleaseOnce(version, artifactUrl);
 
     return { success: true };
   }

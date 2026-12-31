@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -10,55 +10,34 @@ export class UpdatesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getLatestRelease(platform: string = 'android', currentVersion: string = '1.0.0') {
-    let latestVersion = '1.0.6';
-    let versionCode = 6;
-    let minSupportedVersion = '1.0.0';
-    let artifactUrl = 'https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest/download/shafaq.apk';
-    let sha256: string | undefined = undefined;
-    let artifactSize = 0;
-    let publishedAt = new Date().toISOString();
-    let releaseNotes = 'تحديث جديد لتطبيق شَفَق.';
-
-    try {
-      // Dynamically fetch authoritative release metadata from GitHub
-      const res = await fetch('https://api.github.com/repos/jawasakher/Shafaq-Pharmacy-App/releases/latest');
-      if (res.ok) {
-        const data = await res.json();
-        const apkAsset = data.assets?.find((a: any) => a.name === 'shafaq.apk');
-        const sha256Asset = data.assets?.find((a: any) => a.name === 'shafaq.apk.sha256');
-
-        if (data.tag_name && apkAsset && apkAsset.state === 'uploaded') {
-          latestVersion = data.tag_name.replace('v', '');
-          artifactUrl = apkAsset.browser_download_url;
-          artifactSize = apkAsset.size;
-          publishedAt = data.published_at;
-          releaseNotes = data.body || releaseNotes;
-
-          if (apkAsset.digest && apkAsset.digest.startsWith('sha256:')) {
-            sha256 = apkAsset.digest.replace('sha256:', '').trim();
-          } else if (sha256Asset && sha256Asset.state === 'uploaded') {
-             try {
-               const shaRes = await fetch(sha256Asset.browser_download_url);
-               if (shaRes.ok) {
-                 sha256 = (await shaRes.text()).trim();
-               }
-             } catch (e) {
-               this.logger.warn('Failed to fetch sha256 asset content');
-             }
-          }
-
-          if (sha256 && !/^[a-fA-F0-9]{64}$/.test(sha256)) {
-             sha256 = undefined;
-             this.logger.warn('Invalid SHA-256 format retrieved from release asset');
-          }
-        }
-      } else {
-         this.logger.warn(`GitHub API returned ${res.status}`);
-      }
-    } catch (e) {
-      this.logger.warn(`Failed to fetch dynamic release info: ${e}`);
+    if (process.env.NODE_ENV !== 'production' || process.env.SHAFAQ_ENABLE_RELEASE_UPDATES !== 'true') {
+      throw new ServiceUnavailableException('External release updates are disabled');
     }
-
+    if (platform !== 'android' || !/^\d+\.\d+\.\d+$/.test(currentVersion)) throw new ServiceUnavailableException('Release channel unavailable');
+    let latestVersion: string;
+    let artifactUrl: string;
+    let sha256: string;
+    let artifactSize: number;
+    let publishedAt: string;
+    let releaseNotes: string;
+    try {
+      const res = await fetch('https://api.github.com/repos/jawasakher/Shafaq-Pharmacy-App/releases/latest', { signal: AbortSignal.timeout(8000), redirect: 'error' });
+      if (!res.ok) throw new Error('Release unavailable');
+      const data = await res.json();
+      if (data.draft || data.prerelease || !/^v\d+\.\d+\.\d+$/.test(data.tag_name)) throw new Error('Invalid production release');
+      const url = `https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/download/${data.tag_name}/shafaq.apk`;
+      const apk = data.assets?.find((asset: {name?: string; state?: string; browser_download_url?: string}) => asset.name === 'shafaq.apk' && asset.state === 'uploaded' && asset.browser_download_url === url);
+      if (!apk || !/^sha256:[a-f0-9]{64}$/i.test(apk.digest ?? '')) throw new Error('Missing verified release artifact');
+      latestVersion = data.tag_name.slice(1);
+      artifactUrl = url;
+      sha256 = apk.digest.slice(7).toLowerCase();
+      artifactSize = apk.size;
+      publishedAt = data.published_at;
+      releaseNotes = data.body || 'يتوفر تحديث جديد لتطبيق شفق';
+    } catch { throw new ServiceUnavailableException('Verified release metadata unavailable'); }
+    const minSupportedVersion = '1.0.0';
+    // The SemVer is authoritative; Android versionCode is not provided by GitHub.
+    const versionCode = undefined;
     const isMandatory = compareVersions(currentVersion, minSupportedVersion) < 0;
     const hasUpdate = compareVersions(currentVersion, latestVersion) < 0;
 
@@ -83,7 +62,7 @@ export class UpdatesService {
     }
 
     if (!Expo.isExpoPushToken(token)) {
-      this.logger.warn(`Invalid Expo push token received: ${token}`);
+      this.logger.warn('Invalid Expo push token received');
       return { registered: false, reason: 'invalid_token_format' };
     }
 
@@ -102,10 +81,10 @@ export class UpdatesService {
         },
       });
 
-      this.logger.log(`Successfully registered push token for user ${userId}`);
+      this.logger.log('Successfully registered push token');
       return { registered: true, userId, platform };
     } catch (error: any) {
-      this.logger.error(`Failed to register push token: ${error?.message || error}`);
+      this.logger.error('Failed to register push token');
       return { registered: false, reason: 'db_error' };
     }
   }
@@ -121,7 +100,26 @@ export class UpdatesService {
     }
   }
 
-  async sendReleaseNotification(version: string, releaseNotes: string, directApkUrl?: string) {
+  async sendVerifiedReleaseOnce(version: string, artifactUrl: string) {
+    // Gate again at the external-call boundary. Claim a durable receipt before
+    // sending, preventing duplicate broadcasts across retries/replicas. Failure
+    // requires operator reconciliation rather than an unsafe automatic replay.
+    if (process.env.NODE_ENV !== 'production' || process.env.SHAFAQ_ENABLE_RELEASE_UPDATES !== 'true') {
+      throw new ServiceUnavailableException('External release notifications are disabled');
+    }
+    if (!/^v\d+\.\d+\.\d+$/.test(version) || artifactUrl !== `https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/download/${version}/shafaq.apk`) {
+      throw new ServiceUnavailableException('Release not verified');
+    }
+    try {
+      await this.prisma.auditLog.create({ data: { id: `github-release:${version}`, action: 'RELEASE_NOTIFICATION_CLAIMED', entityType: 'Release', entityId: version } });
+    } catch (error) {
+      if ((error as {code?:string})?.code === 'P2002') return { sent: 0, failures: 0, duplicate: true };
+      throw new ServiceUnavailableException('Release notification receipt unavailable');
+    }
+    return this.sendReleaseNotification(version, artifactUrl);
+  }
+
+  private async sendReleaseNotification(version: string, directApkUrl: string) {
     const devices = await this.prisma.deviceToken.findMany();
 
     if (devices.length === 0) {
@@ -130,7 +128,7 @@ export class UpdatesService {
     }
 
     // Default to the authoritative release URL if no specific APK URL is passed
-    const finalApkUrl = directApkUrl || 'https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest/download/shafaq.apk';
+    const finalApkUrl = directApkUrl;
 
     const messages: ExpoPushMessage[] = devices.map(device => ({
       to: device.token,
@@ -155,13 +153,13 @@ export class UpdatesService {
         for (const ticket of ticketChunk) {
           if (ticket.status === 'error') {
             failureCount++;
-            this.logger.warn(`Push notification failed: ${ticket.message}`);
+            this.logger.warn('Push notification failed');
           } else {
             successCount++;
           }
         }
       } catch (error: any) {
-        this.logger.error(`Failed to send push notification chunk: ${error?.message || error}`);
+        this.logger.error('Failed to send push notification chunk');
         failureCount += chunk.length;
       }
     }

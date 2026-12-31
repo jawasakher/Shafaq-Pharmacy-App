@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readAccountRecord, type SavedAddress } from '@/lib/account-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -8,24 +8,12 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BrandLogo } from '@/components/ui/brand-logo';
 
-const ADDRESS_KEY = '@shafaq_address';
-
-type SavedAddress = {
-  address: string;
-  details: string;
-};
-
 export default function HomeScreen() {
   const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
 
   const loadSavedAddress = useCallback(async () => {
     try {
-      const stored = await AsyncStorage.getItem(ADDRESS_KEY);
-      if (stored) {
-        setSavedAddress(JSON.parse(stored));
-      } else {
-        setSavedAddress(null);
-      }
+      setSavedAddress(await readAccountRecord<SavedAddress>('address'));
     } catch {
       setSavedAddress(null);
     }
