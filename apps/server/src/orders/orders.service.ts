@@ -2,6 +2,9 @@ import {
     BadRequestException,
     ConflictException,
     Injectable,
+    Logger,
+    OnApplicationBootstrap,
+    OnModuleDestroy,
     NotFoundException,
     ServiceUnavailableException,
 } from '@nestjs/common';
@@ -20,12 +23,60 @@ import {
 } from './transfer.config.js';
 
 @Injectable()
-export class OrdersService {
+export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
+    private readonly logger = new Logger(OrdersService.name);
+    private expiryTimer?: ReturnType<typeof setInterval>;
+    private expirySweep?: Promise<void>;
+
     constructor(
         private readonly prisma: PrismaService,
         private readonly deliveryPricing: DeliveryPricingService,
         private readonly orderState: OrderStateService,
     ) {}
+
+    onApplicationBootstrap() {
+        // Tests invoke the bounded sweep explicitly rather than rely on wall-clock timers.
+        if (process.env.NODE_ENV === 'test') return;
+        this.expiryTimer = setInterval(() => {
+            if (this.expirySweep) return;
+            this.expirySweep = this.reconcileExpiredTransfers()
+                .catch(() => this.logger.warn('Transfer expiry reconciliation could not complete'))
+                .finally(() => { this.expirySweep = undefined; });
+        }, 30_000);
+        this.expiryTimer.unref();
+    }
+
+    async onModuleDestroy() {
+        if (this.expiryTimer) clearInterval(this.expiryTimer);
+        await this.expirySweep;
+    }
+
+    async reconcileExpiredTransfers() {
+        const cutoff = new Date();
+        const expired = await this.prisma.pharmacyAssignment.findMany({
+            where: { status: 'OFFERED', expiredAt: { lte: cutoff }, order: { status: 'PHARMACY_REVIEWING' } },
+            orderBy: [{ expiredAt: 'asc' }, { id: 'asc' }], take: 100,
+            select: { id: true, orderId: true },
+        });
+        // Multiple backend instances may select the same IDs. The order row
+        // lock + conditional assignment update allows exactly one progression.
+        for (const offer of expired) {
+            try {
+                await this.prisma.$transaction(async tx => {
+                    await this.lockOrder(tx, offer.orderId);
+                    const changed = await tx.pharmacyAssignment.updateMany({
+                        where: { id: offer.id, status: 'OFFERED', expiredAt: { lte: cutoff }, order: { status: 'PHARMACY_REVIEWING' } },
+                        data: { status: 'EXPIRED' },
+                    });
+                    if (changed.count === 1) await this.advanceTransferAfterOfferEnd(tx, offer.orderId);
+                });
+            } catch {
+                // A failed row rolls back and remains visible for the next sweep.
+                // Do not leak IDs or clinical data to operational logs.
+                this.logger.warn('One transfer expiry could not be reconciled');
+            }
+        }
+    }
 
     async createOrder(customerId: string, dto: CreateOrderDto, idempotencyKey: string | undefined) {
         if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {

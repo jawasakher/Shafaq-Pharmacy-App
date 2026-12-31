@@ -10,6 +10,7 @@ import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { OrdersService } from '../src/orders/orders.service.js';
 
 describe('Orders API (e2e)', () => {
     let app: INestApplication<App>;
@@ -1278,6 +1279,22 @@ describe('Orders API (e2e)', () => {
         expect(expired.status).toBe('EXPIRED');
         expect(expired.rejectedAt).toBeNull();
         expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('NO_PHARMACY_AVAILABLE');
+        const another = await request(app.getHttpServer()).post('/api/v1/orders')
+            .set('Idempotency-Key',randomUUID()).set('Authorization',`Bearer ${customer.token}`)
+            .send({ pharmacyId:currentPharmacy.id,deliveryAddress:'Worker fixture', deliveryLatitude:'35.5200000',
+                deliveryLongitude:'35.7800000',items:[{medicineName:'Synthetic medicine',quantity:1}]}).expect(201);
+        createdOrderIds.add(another.body.id);
+        await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${another.body.assignments[0].id}/accept`)
+            .set('Authorization',`Bearer ${currentToken}`).expect(200);
+        const first = await request(app.getHttpServer()).post(`/api/v1/orders/${another.body.id}/transfer`)
+            .set('Authorization',`Bearer ${currentToken}`).send({}).expect(201);
+        await prisma.pharmacyAssignment.update({where:{id:first.body.id},data:{expiredAt:new Date(Date.now()-1000)}});
+        const service = app.get(OrdersService);
+        await Promise.all([service.reconcileExpiredTransfers(),service.reconcileExpiredTransfers()]);
+        expect((await prisma.pharmacyAssignment.findUniqueOrThrow({where:{id:first.body.id}})).status).toBe('EXPIRED');
+        const offers = await prisma.pharmacyAssignment.findMany({where:{orderId:another.body.id,status:'OFFERED'}});
+        expect(offers).toHaveLength(1);
+        expect(offers[0].pharmacyId).toBe(secondPharmacy.id);
     });
 
     it('allows only one pharmacy to win concurrent transfer acceptance', async () => {
