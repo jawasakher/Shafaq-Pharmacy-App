@@ -1138,6 +1138,41 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /devices/notification-preference:
+    get:
+      tags: [Notifications]
+      summary: Read authenticated account notification consent
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current account enabled boolean
+        '401':
+          description: Authentication required
+    patch:
+      tags: [Notifications]
+      summary: Explicit opt-in or revoke all device subscriptions for current account
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Confirmed account preference; withdrawal removes subscriptions atomically
+        '400':
+          description: Boolean consent required
+        '401':
+          description: Authentication required
+        '503':
+          description: Preference storage unavailable
   /notifications:
     get:
       tags: [Notifications]
@@ -1152,6 +1187,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationListResponse'
+
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Mark a notification owned by the caller as read (idempotent)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The caller's persisted read timestamp
+        '401':
+          description: Authentication required
+        '404':
+          description: Notification unavailable to caller
 
   /admin/pharmacies:
     get:

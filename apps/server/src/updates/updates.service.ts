@@ -1,4 +1,5 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -56,48 +57,95 @@ export class UpdatesService {
     };
   }
 
-  async registerPushToken(userId: string | undefined, token: string, platform: string) {
-    if (!userId) {
-      return { registered: false, reason: 'unauthenticated' };
-    }
-
-    if (!Expo.isExpoPushToken(token)) {
-      this.logger.warn('Invalid Expo push token received');
-      return { registered: false, reason: 'invalid_token_format' };
-    }
-
+  async listNotifications(userId: string, cursor: string | undefined, requestedLimit: string | undefined) {
+    const limit = requestedLimit === undefined ? 30 : Number(requestedLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || (cursor !== undefined && !/^[a-zA-Z0-9-]{1,64}$/.test(cursor))) throw new BadRequestException('Invalid notification page');
     try {
-      await this.prisma.deviceToken.upsert({
-        where: { token },
-        create: {
-          userId,
-          token,
-          platform,
-        },
-        update: {
-          userId,
-          platform,
-          updatedAt: new Date(),
-        },
-      });
-
-      this.logger.log('Successfully registered push token');
-      return { registered: true, userId, platform };
-    } catch (error: any) {
-      this.logger.error('Failed to register push token');
-      return { registered: false, reason: 'db_error' };
+      return await this.prisma.$transaction(async tx => {
+        if (cursor && !await tx.notification.findFirst({where:{id:cursor,userId},select:{id:true}})) throw new NotFoundException('Notification page not found');
+        const rows = await tx.notification.findMany({where:{userId},orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit+1,
+          ...(cursor ? {cursor:{id:cursor},skip:1} : {}), select:{id:true,type:true,title:true,body:true,isRead:true,readAt:true,createdAt:true}});
+        const items=rows.slice(0,limit);
+        return {items,nextCursor:rows.length>limit ? items[items.length-1].id : null};
+      },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Notifications unavailable');
     }
   }
 
-  async unregisterPushToken(token: string) {
+  async markNotificationRead(userId: string, id: string) {
+    if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new NotFoundException('Notification not found');
     try {
-      await this.prisma.deviceToken.delete({
-        where: { token },
+      return await this.prisma.$transaction(async tx => {
+        await tx.notification.updateMany({where:{id,userId,isRead:false},data:{isRead:true,readAt:new Date()}});
+        const row=await tx.notification.findFirst({where:{id,userId},select:{id:true,isRead:true,readAt:true}});
+        if(!row) throw new NotFoundException('Notification not found');
+        return row;
       });
-      return { unregistered: true };
-    } catch {
-      return { unregistered: false };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Notification update unavailable');
     }
+  }
+
+  async getNotificationPreference(userId: string) {
+    try {
+      const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { notificationOptIn: true } });
+      if (!user) throw new ForbiddenException('Account unavailable');
+      return { enabled: user.notificationOptIn };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Notification preference unavailable');
+    }
+  }
+
+  async setNotificationPreference(userId: string, enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new BadRequestException('Explicit boolean consent required');
+    try {
+      return await this.prisma.$transaction(async tx => {
+        await this.lockUser(tx, userId);
+        const user = await tx.user.findUnique({ where: {id:userId}, select:{notificationOptIn:true} });
+        if (!user) throw new ForbiddenException('Account unavailable');
+        await tx.user.update({where:{id:userId},data:{notificationOptIn:enabled}});
+        // Clear all device associations when consent is withdrawn. New
+        // registrations use the same user-row lock and recheck consent.
+        if (!enabled) await tx.deviceToken.deleteMany({where:{userId}});
+        if (user.notificationOptIn !== enabled) await tx.auditLog.create({data:{actorId:userId,action:'NOTIFICATION_CONSENT_CHANGED',entityType:'User',entityId:userId,metadata:{enabled}}});
+        return {enabled};
+      });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Notification preference unavailable');
+    }
+  }
+
+  async registerPushToken(userId: string | undefined, token: unknown, platform: unknown) {
+    if (!userId) throw new ForbiddenException('Authentication required');
+    if (typeof token !== 'string' || token.length > 200 || !Expo.isExpoPushToken(token) || (platform !== 'android' && platform !== 'ios')) {
+      throw new BadRequestException('Invalid push token or platform');
+    }
+    try {
+      return await this.prisma.$transaction(async tx => {
+        await this.lockUser(tx, userId);
+        const user = await tx.user.findUnique({where:{id:userId},select:{notificationOptIn:true}});
+        if (!user?.notificationOptIn) throw new ForbiddenException('Notification consent required');
+        const existing = await tx.deviceToken.findUnique({where:{token},select:{userId:true}});
+        if (existing && existing.userId !== userId) throw new ConflictException('Device subscription belongs to another account');
+        if (existing) await tx.deviceToken.update({where:{token},data:{platform,consentGrantedAt:new Date()}});
+        else await tx.deviceToken.create({data:{userId,token,platform,consentGrantedAt:new Date()}});
+        return {registered:true};
+      });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if ((error as {code?:string})?.code === 'P2002') throw new ConflictException('Device subscription conflict');
+      throw new ServiceUnavailableException('Push token registration unavailable');
+    }
+  }
+
+  private async lockUser(tx: Prisma.TransactionClient, userId: string) {
+    const rows = await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE`;
+    if (rows.length !== 1) throw new ForbiddenException('Account unavailable');
   }
 
   async sendVerifiedReleaseOnce(version: string, artifactUrl: string) {
@@ -120,7 +168,7 @@ export class UpdatesService {
   }
 
   private async sendReleaseNotification(version: string, directApkUrl: string) {
-    const devices = await this.prisma.deviceToken.findMany();
+    const devices = await this.prisma.deviceToken.findMany({where:{user:{notificationOptIn:true},consentGrantedAt:{not:null}}});
 
     if (devices.length === 0) {
       this.logger.log('No devices registered for push notifications.');
@@ -149,7 +197,12 @@ export class UpdatesService {
 
     for (const chunk of chunks) {
       try {
-        const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+        // Avoid notifications to withdrawn/deleted subscriptions selected in an earlier batch. Provider-queued messages cannot be recalled.
+        const tokens = chunk.map(msg => typeof msg.to === 'string' ? msg.to : '').filter(Boolean);
+        const permitted = new Set((await this.prisma.deviceToken.findMany({where:{token:{in:tokens},user:{notificationOptIn:true},consentGrantedAt:{not:null}},select:{token:true}})).map(d=>d.token));
+        const eligible = chunk.filter(msg=>typeof msg.to==='string' && permitted.has(msg.to));
+        if (!eligible.length) continue;
+        const ticketChunk = await this.expo.sendPushNotificationsAsync(eligible);
         for (const ticket of ticketChunk) {
           if (ticket.status === 'error') {
             failureCount++;

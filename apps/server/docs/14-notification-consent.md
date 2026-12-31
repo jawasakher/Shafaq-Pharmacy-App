@@ -1,0 +1,12 @@
+# Notification subscription consent and withdrawal
+
+Existing push registrations were originally stored without a persisted consent bit, and UI toggles only wrote local values. `User.notificationOptIn` defaults false for all accounts. Existing records remain intact after migration but are ineligible for broadcasts until renewed consent and fresh registration of each device (`consentGrantedAt`). Do not silently assume historical consent.
+
+- Authenticated `GET /api/v1/devices/notification-preference`: returns `{success:true,data:{enabled:boolean}}` for the caller alone.
+- Authenticated `PATCH /api/v1/devices/notification-preference`, JSON `{enabled:boolean}`: persists explicit consent and records a non-sensitive audit event on change. Withdrawal removes all device tokens belonging to that account in the same transaction. No other user's rows are touched.
+- `POST /api/v1/devices/push-token`: requires current opt-in and valid device platform/token; no cross-account transfer. Registration and withdrawal lock the same user row. Conflict/status errors never include token values.
+- Only consented devices are selected for verified release notifications; consent/token association is checked again for each chunk at dispatch. A notification already queued by a provider before withdrawal cannot be recalled. No broadcasts are sent in test/dev.
+- Mobile pending unsubscribe state is saved in per-account SecureStore on native, memory only on web, and retried before registration. A network failure is explicitly shown as unconfirmed remote withdrawal; foreground presentation is suppressed immediately. The current server result is authoritative. Device permission is independent from account consent; permission refusal means no device registration.
+- Operational privacy gate: before real provider launch, validate OS permission on device, retry after reconnect, provider delivery/unsubscribe and queued push behavior using a non-production service and synthetic account.
+
+In-app inbox is distinct from optional device push. `GET /notifications` uses caller ownership, bounded cursor pagination and returns real persisted rows only; `PATCH /notifications/:id/read` idempotently marks only caller-owned records. The client never displays mock patient updates. Consultation assignment/state/message events persist generic, content-free alerts in the same transaction. No medical text, phone, address, prescription, money or message payload is copied into notification text.

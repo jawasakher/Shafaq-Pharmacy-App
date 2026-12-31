@@ -9,6 +9,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
 import { useOrderDraft } from '@/lib/order-draft';
+import type { PrivacyPreferences } from '@/lib/notifications';
 
 export default function DeliveryLocationScreen() {
     const [loading, setLoading] = useState(false);
@@ -29,7 +30,7 @@ export default function DeliveryLocationScreen() {
         if (loading) return;
         setLoading(true);
         try {
-            const saved = await readAccountRecord<{location:boolean;notifications:boolean}>('privacy');
+            const saved = await readAccountRecord<PrivacyPreferences>('privacy');
             if (saved && !saved.location) {
                 Alert.alert('مشاركة الموقع متوقفة', 'يمكنك تفعيلها من إعدادات الخصوصية أو إدخال إحداثيات موقع التسليم يدوياً'); setManual(true);
                 return;
@@ -41,7 +42,7 @@ export default function DeliveryLocationScreen() {
                 return;
             }
 
-            await writeAccountRecord('privacy', {location:true, notifications:Boolean(saved?.notifications)});
+            await writeAccountRecord('privacy', {...saved,location:true, notifications:Boolean(saved?.notifications)});
             const location = await Location.getCurrentPositionAsync({
                 accuracy: Location.Accuracy.High,
             });
