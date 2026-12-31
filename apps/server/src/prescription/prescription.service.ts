@@ -1,10 +1,12 @@
 import {
     BadRequestException,
     ConflictException,
+    ForbiddenException,
     Inject,
     Injectable,
     NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReviewPrescriptionDto } from './dto/review-prescription.dto.js';
 import {
@@ -51,6 +53,7 @@ export class PrescriptionService {
             select: {
                 id: true,
                 customerId: true,
+                status: true,
                 prescription: { select: { id: true } },
             },
         });
@@ -59,19 +62,30 @@ export class PrescriptionService {
         if (order.customerId !== customerId) {
             throw new BadRequestException('Order does not belong to the customer');
         }
-        if (order.prescription) {
-            throw new ConflictException(
-                'Prescription already exists for this order; use reupload after a reupload request',
-            );
-        }
-
-        const stored = await this.storage.put({
-            bytes: file.buffer,
-            extension: MIME_EXTENSIONS[file.mimetype],
-        });
-
+        let stored: { storageKey: string; sizeBytes: number } | undefined;
         try {
             return await this.prisma.$transaction(async (tx) => {
+                await this.lockOrder(tx, orderId);
+                const current = await tx.order.findUnique({
+                    where: { id: orderId },
+                    select: { customerId: true, status: true, prescription: { include: {
+                        versions: { orderBy: { version: 'desc' }, take: 1 },
+                    } } },
+                });
+                if (!current || current.customerId !== customerId) throw new NotFoundException('Order not found');
+                if (current.prescription) {
+                    const existing = current.prescription.versions[0];
+                    // A retry after a lost response must not create another version or silently
+                    // claim that a different image was attached. Compare bytes on the server.
+                    if (existing?.version === 1 && existing.mimeType === file.mimetype &&
+                        existing.sizeBytes === file.buffer.byteLength &&
+                        (await this.storage.read(existing.storageKey)).equals(file.buffer)) {
+                        return this.toResponse(current.prescription);
+                    }
+                    throw new ConflictException('Prescription already exists for this order; use reupload after a reupload request');
+                }
+                this.assertOrderReviewable(current.status);
+                stored = await this.storage.put({ bytes: file.buffer, extension: MIME_EXTENSIONS[file.mimetype] });
                 const prescription = await tx.prescription.create({
                     data: {
                         orderId,
@@ -88,18 +102,12 @@ export class PrescriptionService {
                             },
                         },
                     },
-                    include: {
-                        versions: {
-                            orderBy: { version: 'desc' },
-                            take: 1,
-                        },
-                    },
+                    include: { versions: { orderBy: { version: 'desc' }, take: 1 } },
                 });
-
                 return this.toResponse(prescription);
             });
         } catch (error) {
-            await this.storage.delete(stored.storageKey);
+            if (stored) await this.storage.delete(stored.storageKey);
             throw error;
         }
     }
@@ -114,7 +122,7 @@ export class PrescriptionService {
         const prescription = await this.prisma.prescription.findUnique({
             where: { id: prescriptionId },
             include: {
-                order: { select: { customerId: true } },
+                order: { select: { customerId: true, status: true } },
                 versions: {
                     orderBy: { version: 'desc' },
                     take: 1,
@@ -126,6 +134,7 @@ export class PrescriptionService {
         if (prescription.order.customerId !== customerId) {
             throw new BadRequestException('Prescription does not belong to the customer');
         }
+        this.assertOrderReviewable(prescription.order.status);
         if (prescription.status !== 'REUPLOAD_REQUIRED') {
             throw new ConflictException('Prescription is not awaiting reupload');
         }
@@ -140,6 +149,16 @@ export class PrescriptionService {
 
         try {
             return await this.prisma.$transaction(async (tx) => {
+                await this.lockOrder(tx, prescription.orderId);
+                const current = await tx.prescription.findUnique({ where: { id: prescriptionId }, include: {
+                    order: { select: { customerId: true, status: true } },
+                    versions: { orderBy: { version: 'desc' }, take: 1 },
+                } });
+                if (!current || current.order.customerId !== customerId) throw new NotFoundException('Prescription not found');
+                this.assertOrderReviewable(current.order.status);
+                if (current.status !== 'REUPLOAD_REQUIRED' || current.versions[0]?.id !== latest.id) {
+                    throw new ConflictException('Prescription version has changed');
+                }
                 const updated = await tx.prescription.update({
                     where: { id: prescriptionId },
                     data: {
@@ -211,7 +230,7 @@ export class PrescriptionService {
         return {
             ...this.toResponse(prescription),
             downloadUrl: latest
-                ? this.createSignedUrl(latest.storageKey, baseUrl)
+                ? this.createSignedUrl(latest.storageKey, actorUserId, baseUrl)
                 : null,
         };
     }
@@ -222,92 +241,54 @@ export class PrescriptionService {
         actorRole: string,
         dto: ReviewPrescriptionDto,
     ) {
-        if (actorRole !== 'OWNER' && actorRole !== 'PHARMACIST') {
-            throw new BadRequestException('Only pharmacy staff can review prescriptions');
+        if (actorRole !== 'PHARMACIST') {
+            throw new ForbiddenException('Only the responsible pharmacist may review prescriptions');
         }
-
-        const prescription = await this.prisma.prescription.findUnique({
-            where: { id: prescriptionId },
-            include: {
-                order: {
-                    select: {
-                        assignments: {
-                            where: { status: 'ACTIVE' },
-                            select: { pharmacyId: true },
-                            take: 1,
+        if (!['ACCEPT', 'REUPLOAD'].includes(dto.decision)) {
+            throw new BadRequestException('Invalid review decision');
+        }
+        if (dto.decision === 'REUPLOAD' && !dto.rejectionReason?.trim()) {
+            throw new BadRequestException('Rejection reason is required when reupload is requested');
+        }
+        const initial = await this.prisma.prescription.findUnique({ where: { id: prescriptionId }, select: { orderId: true } });
+        if (!initial) throw new NotFoundException('Prescription not found');
+        return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, initial.orderId);
+            const prescription = await tx.prescription.findUnique({
+                where: { id: prescriptionId },
+                include: {
+                    order: {
+                        select: {
+                            customerId: true, status: true,
+                            assignments: {
+                                where: { status: 'ACTIVE' }, select: { pharmacyId: true }, take: 1,
+                            },
                         },
                     },
+                    versions: { orderBy: { version: 'desc' }, take: 1 },
                 },
-                versions: {
-                    orderBy: { version: 'desc' },
-                    take: 1,
-                },
-            },
-        });
-
-        if (!prescription) throw new NotFoundException('Prescription not found');
-
-        const pharmacyId = prescription.order.assignments[0]?.pharmacyId;
-        if (!pharmacyId) {
-            throw new ConflictException('Order has no active pharmacy assignment');
-        }
-
-        const membership = await this.prisma.pharmacyMember.findFirst({
-            where: {
-                pharmacyId,
-                userId: actorUserId,
-                status: 'ACTIVE',
-                role: actorRole,
-                pharmacy: { approvalStatus: 'APPROVED' },
-            },
-            select: { id: true },
-        });
-
-        if (!membership) {
-            throw new BadRequestException('User is not an active pharmacy member');
-        }
-
-        const version = prescription.versions[0];
-        if (!version) throw new ConflictException('Prescription has no uploaded version');
-
-        if (
-            prescription.status !== 'UPLOADED' &&
-            prescription.status !== 'UNDER_REVIEW'
-        ) {
-            throw new ConflictException('Prescription is not available for review');
-        }
-
-        if (dto.decision === 'REUPLOAD' && !dto.rejectionReason?.trim()) {
-            throw new BadRequestException(
-                'Rejection reason is required when reupload is requested',
-            );
-        }
-
-        const nextStatus =
-            dto.decision === 'ACCEPT'
-                ? 'ACCEPTED'
-                : 'REUPLOAD_REQUIRED';
-
-        return this.prisma.$transaction(async (tx) => {
+            });
+            if (!prescription) throw new NotFoundException('Prescription not found');
+            this.assertOrderReviewable(prescription.order.status);
+            await this.assertReadAccess(prescription.order, actorUserId, actorRole, tx);
+            const version = prescription.versions[0];
+            if (!version || !['UPLOADED', 'UNDER_REVIEW'].includes(prescription.status)) {
+                throw new ConflictException('Prescription is not available for review');
+            }
+            // Client sends the version it displayed; never approve a different image by accident.
+            if (version.version !== dto.version) throw new ConflictException('Prescription version has changed');
+            const nextStatus = dto.decision === 'ACCEPT' ? 'ACCEPTED' : 'REUPLOAD_REQUIRED';
             const updatedVersion = await tx.prescriptionVersion.update({
                 where: { id: version.id },
                 data: {
                     status: nextStatus,
-                    rejectionReason:
-                        dto.decision === 'REUPLOAD'
-                            ? dto.rejectionReason?.trim()
-                            : null,
+                    rejectionReason: dto.decision === 'REUPLOAD' ? dto.rejectionReason?.trim() : null,
                     reviewNotes: dto.reviewNotes?.trim() || null,
                     reviewedByUserId: actorUserId,
                     reviewedAt: new Date(),
                 },
             });
-
-            await tx.prescription.update({
-                where: { id: prescriptionId },
-                data: { status: nextStatus },
-            });
-
+            await tx.prescription.update({ where: { id: prescriptionId }, data: { status: nextStatus } });
             return {
                 prescriptionId,
                 status: nextStatus,
@@ -319,34 +300,52 @@ export class PrescriptionService {
         });
     }
 
-    async getSignedFile(token: string) {
+    async getSignedFile(token: string, actorUserId: string, actorRole: string) {
         const signed = this.storage.verifySignedToken(token);
-        const bytes = await this.storage.read(signed.storageKey);
-        return {
-            bytes,
-            storageKey: signed.storageKey,
-        };
+        if (signed.actorUserId !== actorUserId) throw new ForbiddenException('Signed URL belongs to another user');
+        const initial = await this.prisma.prescriptionVersion.findFirst({
+            where: { storageKey: signed.storageKey },
+            select: { prescription: { select: { orderId: true } } },
+        });
+        if (!initial) throw new NotFoundException('Prescription file is unavailable');
+        return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, initial.prescription.orderId);
+            const prescription = await tx.prescription.findUnique({
+                where: { orderId: initial.prescription.orderId },
+                include: {
+                    order: { select: { customerId: true, assignments: { where: { status: 'ACTIVE' }, select: { pharmacyId: true }, take: 1 } } },
+                    versions: { orderBy: { version: 'desc' }, take: 1 },
+                },
+            });
+            if (!prescription || prescription.versions[0]?.storageKey !== signed.storageKey) {
+                throw new NotFoundException('Prescription file is unavailable');
+            }
+            await this.assertReadAccess(prescription.order, actorUserId, actorRole, tx);
+            try {
+                return { bytes: await this.storage.read(signed.storageKey), storageKey: signed.storageKey };
+            } catch {
+                throw new NotFoundException('Prescription file is unavailable');
+            }
+        });
     }
 
-    private createSignedUrl(storageKey: string, baseUrl: string) {
-        const ttlSeconds = Number(
-            process.env.SHAFAQ_PRESCRIPTION_SIGNED_URL_TTL_SECONDS ?? '300',
-        );
+    private async lockOrder(tx: Prisma.TransactionClient, orderId: string) {
+        await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
+    }
 
-        if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) {
-            throw new BadRequestException(
-                'Invalid prescription signed URL TTL configuration',
-            );
+    private assertOrderReviewable(status: string) {
+        if (status !== 'PENDING' && status !== 'PHARMACY_REVIEWING') {
+            throw new ConflictException('Order is no longer available for prescription changes');
         }
+    }
 
-        const expiresAt = Date.now() + ttlSeconds * 1000;
-        const token = this.storage.createSignedToken(storageKey, expiresAt);
-
-        return (
-            baseUrl +
-            '/api/v1/prescriptions/file?token=' +
-            encodeURIComponent(token)
-        );
+    private createSignedUrl(storageKey: string, actorUserId: string, baseUrl: string) {
+        const ttlSeconds = Number(process.env.SHAFAQ_PRESCRIPTION_SIGNED_URL_TTL_SECONDS ?? '300');
+        if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > 300) {
+            throw new BadRequestException('Invalid prescription signed URL TTL configuration');
+        }
+        const token = this.storage.createSignedToken(storageKey, actorUserId, Date.now() + ttlSeconds * 1000);
+        return baseUrl + '/api/v1/prescriptions/file?token=' + encodeURIComponent(token);
     }
 
     private validateFile(file: UploadedFile | undefined): asserts file is UploadedFile {
@@ -375,7 +374,7 @@ export class PrescriptionService {
             );
         }
 
-        if (file.size > maxBytes) {
+        if (file.size !== file.buffer.byteLength || file.buffer.byteLength > maxBytes) {
             throw new BadRequestException(
                 'Prescription file exceeds the configured maximum size',
             );
@@ -436,6 +435,7 @@ export class PrescriptionService {
         },
         actorUserId: string,
         actorRole: string,
+        tx?: Prisma.TransactionClient,
     ) {
         if (actorRole === 'CUSTOMER') {
             if (order.customerId !== actorUserId) {
@@ -444,8 +444,8 @@ export class PrescriptionService {
             return;
         }
 
-        if (actorRole !== 'OWNER' && actorRole !== 'PHARMACIST') {
-            throw new BadRequestException(
+        if (actorRole !== 'PHARMACIST') {
+            throw new ForbiddenException(
                 'Only the customer and responsible pharmacy staff can access prescriptions',
             );
         }
@@ -455,7 +455,7 @@ export class PrescriptionService {
             throw new ConflictException('Order has no active pharmacy assignment');
         }
 
-        const membership = await this.prisma.pharmacyMember.findFirst({
+        const membership = await (tx ?? this.prisma).pharmacyMember.findFirst({
             where: {
                 pharmacyId,
                 userId: actorUserId,
@@ -466,8 +466,16 @@ export class PrescriptionService {
             select: { id: true },
         });
 
+        // The lock prevents membership revocation from racing a review or file read.
+        if (membership && tx) {
+            const valid = await tx.$queryRaw<Array<{ id: string }>>`SELECT m.id FROM "PharmacyMember" m
+                JOIN "Pharmacy" p ON p.id = m."pharmacyId"
+                WHERE m.id = ${membership.id} AND m.status = 'ACTIVE' AND m.role = 'PHARMACIST'
+                    AND p."approvalStatus" = 'APPROVED' FOR SHARE OF m, p`;
+            if (!valid.length) throw new ForbiddenException('Not authorized to access this prescription');
+        }
         if (!membership) {
-            throw new BadRequestException(
+            throw new ForbiddenException(
                 'User is not an active member of the responsible pharmacy',
             );
         }

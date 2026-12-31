@@ -21,10 +21,9 @@ export default function PharmacyDetailsScreen() {
     }>();
 
     const pharmacyId = params.pharmacyId;
-    const latitude = params.latitude;
-    const longitude = params.longitude;
-
-    const { pharmacy: selectedPharmacy } = useOrderDraft();
+    const { pharmacy: selectedPharmacy, location } = useOrderDraft();
+    const latitude = location?.latitude;
+    const longitude = location?.longitude;
     const pharmacy = selectedPharmacy?.id === pharmacyId ? selectedPharmacy : undefined;
 
     const hasLocation =
@@ -39,8 +38,6 @@ export default function PharmacyDetailsScreen() {
             pathname: '/order-review',
             params: {
                 pharmacyId: pharmacy.id,
-                latitude: latitude ?? '',
-                longitude: longitude ?? '',
             },
         });
     };

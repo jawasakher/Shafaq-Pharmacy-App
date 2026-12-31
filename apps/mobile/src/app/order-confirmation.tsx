@@ -51,7 +51,7 @@ export default function OrderConfirmationScreen() {
                     </View>
 
                     <Pressable
-                        onPress={() => router.dismissTo('/(tabs)')}
+                        onPress={() => router.replace({ pathname: '/order-tracking', params: { orderId } })}
                         hitSlop={8}
                         style={({ pressed }) => [
                             styles.button,
@@ -59,7 +59,7 @@ export default function OrderConfirmationScreen() {
                         ]}
                     >
                         <ThemedText style={styles.buttonText}>
-                            العودة إلى الرئيسية
+                            متابعة الطلب
                         </ThemedText>
 
                         <ThemedText style={styles.arrow}>

@@ -1,5 +1,6 @@
 import { router } from 'expo-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { createConsultation } from '@/services/consultations'
 import {
     KeyboardAvoidingView,
     Platform,
@@ -22,8 +23,33 @@ export default function ConsultationFormScreen() {
     const [allergies, setAllergies] = useState('')
     const [details, setDetails] = useState('')
 
-    const handleContinue = () => {
-        router.push('/consultation-chat')
+    const [submitting, setSubmitting] = useState(false)
+    const [error, setError] = useState('')
+    const inFlight = useRef(false)
+    const handleContinue = async () => {
+        if (inFlight.current) return
+        const normalizedAge = age.trim().replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+        const number = Number(normalizedAge)
+        if (!symptoms.trim() || !duration.trim() || !/^\d+$/.test(normalizedAge) || number < 0 || number > 130) {
+            setError('يرجى إدخال الأعراض ومدة ظهورها والعمر بشكل صحيح')
+            return
+        }
+        if (symptoms.length > 5000 || duration.length > 500 || medications.length > 3000 || allergies.length > 3000 || details.length > 5000) {
+            setError('يرجى اختصار النصوص الطويلة قبل الإرسال')
+            return
+        }
+        inFlight.current = true
+        setSubmitting(true)
+        setError('')
+        try {
+            const consultation = await createConsultation({ symptoms: symptoms.trim(), duration: duration.trim(), age: number, currentMedications: medications.trim() || undefined, allergies: allergies.trim() || undefined, additionalDetails: details.trim() || undefined })
+            router.replace({ pathname: '/consultation-chat', params: { id: consultation.id } })
+        } catch {
+            setError('تعذر إرسال الاستشارة قد تكون لديك استشارة نشطة تحقق من استشاراتي أو حاول مجدداً')
+        } finally {
+            setSubmitting(false)
+            inFlight.current = false
+        }
     }
 
     return (
@@ -126,16 +152,19 @@ export default function ConsultationFormScreen() {
                             </ThemedText>
                         </View>
 
+                        {error ? <ThemedText accessibilityRole="alert" style={{ color: '#A94040', textAlign: 'right', marginTop: 16 }}>{error}</ThemedText> : null}
                         <Pressable
                             onPress={handleContinue}
+                            disabled={submitting}
                             hitSlop={8}
                             style={({ pressed }) => [
                                 styles.button,
                                 pressed && styles.pressed,
+                                submitting && { opacity: 0.6 },
                             ]}
                         >
                             <ThemedText style={styles.buttonText}>
-                                متابعة
+                                {submitting ? 'جارٍ إرسال الاستشارة' : 'متابعة'}
                             </ThemedText>
 
                             <ThemedText style={styles.arrow}>

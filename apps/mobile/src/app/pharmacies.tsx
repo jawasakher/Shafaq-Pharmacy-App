@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router } from 'expo-router';
 import {
     Pressable,
     ScrollView,
@@ -18,7 +18,7 @@ export default function PharmaciesScreen() {
     const [pharmacies, setPharmacies] = useState<OrderPharmacy[]>();
     const [error, setError] = useState(false);
     const [reload, setReload] = useState(0);
-    const { setPharmacy } = useOrderDraft();
+    const { setPharmacy, location } = useOrderDraft();
 
     useEffect(() => {
         let active = true;
@@ -29,13 +29,8 @@ export default function PharmaciesScreen() {
         return () => { active = false; };
     }, [reload]);
 
-    const params = useLocalSearchParams<{
-        latitude?: string;
-        longitude?: string;
-    }>();
-
-    const latitude = params.latitude;
-    const longitude = params.longitude;
+    const latitude = location?.latitude;
+    const longitude = location?.longitude;
 
     const hasLocation =
         Boolean(latitude) && Boolean(longitude);
@@ -50,8 +45,6 @@ export default function PharmaciesScreen() {
             pathname: '/pharmacy-details',
             params: {
                 pharmacyId: pharmacy.id,
-                latitude: latitude ?? '',
-                longitude: longitude ?? '',
             },
         });
     };

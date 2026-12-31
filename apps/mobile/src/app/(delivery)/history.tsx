@@ -1,75 +1,30 @@
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useState, useCallback } from 'react';
+import { ScrollView, StyleSheet, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
+import { useFocusEffect } from 'expo-router';
 import { ShafaqCard } from '@/components/ui/shafaq-card';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { apiRequest } from '@/services/api-client';
 
+type Trip = { id: string; orderId: string; completedAt: string };
 export default function DeliveryHistoryScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.scrollContent}>
-          <View style={styles.header}>
-            <ThemedText style={styles.title}>سجل التوصيل</ThemedText>
-            <ThemedText style={styles.subtitle}>الطلبات السابقة التي تم تسليمها</ThemedText>
-          </View>
-
-          <ShafaqCard variant="elevated" style={styles.card}>
-            <ThemedText style={styles.cardTitle}>لا يوجد سجل سابق</ThemedText>
-            <ThemedText style={styles.cardDesc}>
-              سيتم حفظ جميع رحلات التوصيل المنجزة هنا لتتمكن من مراجعة أرباحك وإحصائياتك.
-            </ThemedText>
-          </ShafaqCard>
-        </ScrollView>
-      </SafeAreaView>
-    </ThemedView>
-  );
+  const [trips,setTrips] = useState<Trip[]>([]);
+  const [loading,setLoading] = useState(false);
+  const [error,setError] = useState(false);
+  const load = useCallback(async () => {
+    setLoading(true); setError(false);
+    try { setTrips((await apiRequest<{data:Trip[]}>('/driver/history')).data); }
+    catch { setError(true); } finally {setLoading(false);}
+  },[]);
+  useFocusEffect(useCallback(() => {void load();},[load]));
+  return <ThemedView style={styles.container}><SafeAreaView style={{flex:1}}>
+    <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={load}/>}>
+      <ThemedText style={styles.title}>سجل التوصيل</ThemedText>
+      {error ? <ThemedText>تعذر تحميل السجل حاول مجدداً</ThemedText> : trips.length === 0 ?
+        <ShafaqCard><ThemedText>لا توجد رحلات مكتملة</ThemedText></ShafaqCard> :
+        trips.map(trip => <ShafaqCard key={trip.id}><ThemedText>طلب {trip.orderId.slice(0,8)}</ThemedText>
+          <ThemedText>{new Date(trip.completedAt).toLocaleString('ar')}</ThemedText></ShafaqCard>)}
+    </ScrollView></SafeAreaView></ThemedView>;
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F4FCFE',
-  },
-  safeArea: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 24,
-  },
-  header: {
-    marginBottom: 24,
-    alignItems: 'flex-end',
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: '#16485C',
-    textAlign: 'right',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#688795',
-    textAlign: 'right',
-  },
-  card: {
-    borderColor: '#D9EEF4',
-    alignItems: 'center',
-    paddingVertical: 36,
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    marginBottom: 8,
-    color: '#16485C',
-    textAlign: 'center',
-  },
-  cardDesc: {
-    fontSize: 14,
-    color: '#688795',
-    lineHeight: 22,
-    textAlign: 'center',
-  },
-});
+const styles = StyleSheet.create({container:{flex:1,backgroundColor:'#F4FCFE'},content:{padding:24,gap:16},title:{fontSize:24,fontWeight:'900',color:'#16485C',textAlign:'right'}});

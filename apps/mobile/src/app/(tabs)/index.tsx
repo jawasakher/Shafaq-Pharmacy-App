@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readAccountRecord, type SavedAddress } from '@/lib/account-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -7,25 +7,15 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BrandLogo } from '@/components/ui/brand-logo';
-
-const ADDRESS_KEY = '@shafaq_address';
-
-type SavedAddress = {
-  address: string;
-  details: string;
-};
+import { useOrderDraft } from '@/lib/order-draft';
 
 export default function HomeScreen() {
+  const draft = useOrderDraft();
   const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
 
   const loadSavedAddress = useCallback(async () => {
     try {
-      const stored = await AsyncStorage.getItem(ADDRESS_KEY);
-      if (stored) {
-        setSavedAddress(JSON.parse(stored));
-      } else {
-        setSavedAddress(null);
-      }
+      setSavedAddress(await readAccountRecord<SavedAddress>('address'));
     } catch {
       setSavedAddress(null);
     }
@@ -86,7 +76,11 @@ export default function HomeScreen() {
 
               {/* Order Medicine */}
               <Pressable
-                  onPress={() => router.push('/medicine-request')}
+                  onPress={() => {
+                    if (draft.isRestoring) return;
+                    if (draft.medicines.length && draft.pharmacy && draft.location) router.push({pathname:'/order-review', params:{pharmacyId:draft.pharmacy.id}});
+                    else router.push('/medicine-request');
+                  }}
                   style={({ pressed }) => [
                     styles.primaryButton,
                     pressed && styles.buttonPressed,
@@ -100,7 +94,7 @@ export default function HomeScreen() {
 
                 <View style={styles.buttonContent}>
                   <ThemedText style={styles.primaryButtonTitle}>
-                    اطلب دواءك
+                    {draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
                   </ThemedText>
 
                   <ThemedText style={styles.primaryButtonText}>

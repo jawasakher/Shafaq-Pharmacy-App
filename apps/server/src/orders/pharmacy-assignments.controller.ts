@@ -59,6 +59,20 @@ export class PharmacyAssignmentsController {
         };
     }
 
+    @Get('active')
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    async activeOrders(@Req() request: AuthenticatedRequest) {
+        return { success: true, data: { items: await this.ordersService.listPharmacyActiveOrders(request.user.id) } };
+    }
+
+    @Get('transfer-history')
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    async transferHistory(@Req() request: AuthenticatedRequest) {
+        return { success: true, data: { items: await this.ordersService.listPharmacyTransferHistory(request.user.id) } };
+    }
+
     @Post(':assignmentId/accept')
     @HttpCode(HttpStatus.OK)
     @UseGuards(InternalIdentityGuard, RolesGuard)

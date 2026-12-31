@@ -29,6 +29,13 @@ export class PharmacyController {
         return this.pharmacyService.findAll();
     }
 
+    @Get('my-memberships')
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    async myMemberships(@Req() request: { user: { id: string; role: string } }) {
+        return { success: true, data: await this.pharmacyService.listMyMemberships(request.user.id, request.user.role) };
+    }
+
     @UseGuards(InternalIdentityGuard, RolesGuard)
     @Roles('OWNER', 'ADMIN')
     @Get(':pharmacyId/pharmacists')

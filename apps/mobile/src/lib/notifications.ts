@@ -3,6 +3,9 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { apiRequest } from '@/services/api-client';
+import { APP_ENVIRONMENT } from '@/services/api';
+import { getAuthToken } from './auth';
+import { readAccountRecord } from './account-storage';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -15,6 +18,8 @@ Notifications.setNotificationHandler({
 });
 
 export async function registerForPushNotificationsAsync() {
+  if (APP_ENVIRONMENT !== 'production' || Platform.OS === 'web' || !(await getAuthToken())) return undefined;
+  if (!(await readAccountRecord<{notifications:boolean}>('privacy'))?.notifications) return undefined;
   let token;
 
   if (Platform.OS === 'android') {
@@ -58,7 +63,7 @@ export async function registerForPushNotificationsAsync() {
       });
 
     } catch (e) {
-      console.warn('Push token registration failed:', e);
+      console.warn('Push token registration failed');
     }
   } else {
     console.warn('Must use physical device for Push Notifications');

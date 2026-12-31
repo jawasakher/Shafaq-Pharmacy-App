@@ -1,106 +1,67 @@
-import { router } from 'expo-router';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-
 import { PrimaryButton } from '@/components/ui/primary-button';
 import { ShafaqCard } from '@/components/ui/shafaq-card';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { logout } from '@/lib/auth';
+import { apiRequest } from '@/services/api-client';
+
+type Membership = { id: string; role: 'OWNER' | 'PHARMACIST'; pharmacy: { id: string; name: string; approvalStatus: string; operationalStatus: 'OPEN' | 'CLOSED' } };
+const approval: Record<string, string> = { APPROVED: 'معتمدة', PENDING_APPROVAL: 'بانتظار الاعتماد', REJECTED: 'غير معتمدة', SUSPENDED: 'موقوفة' };
 
 export default function PharmacistAccountScreen() {
-  const handleLogout = async () => {
-    await logout();
-    router.replace('/');
+  const [memberships, setMemberships] = useState<Membership[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const result = await apiRequest<{ success: boolean; data: Membership[] }>('/pharmacies/my-memberships');
+      setMemberships(result.data);
+    } catch { setMemberships([]); setError('تعذر تحميل بيانات الصيدليات'); }
+    finally { setLoading(false); }
+  }, []);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  const change = async (member: Membership) => {
+    if (pending.current) return;
+    pending.current = true; setBusy(true); setError('');
+    const action = member.pharmacy.operationalStatus === 'OPEN' ? 'close' : 'open';
+    try {
+      await apiRequest(`/pharmacies/${member.pharmacy.id}/${action}`, { method: 'POST' });
+      await load();
+    } catch { setError('تعذر تغيير حالة الصيدلية تحقّقي من الحالة والصلاحيات'); }
+    finally { pending.current = false; setBusy(false); }
   };
-
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.scrollContent}>
-          <View style={styles.header}>
-            <ThemedText style={styles.title}>حساب الصيدلي</ThemedText>
-            <ThemedText style={styles.subtitle}>إدارة الحساب وحالة الصيدلية</ThemedText>
-          </View>
-
-          <ShafaqCard variant="elevated" style={styles.card}>
-            <View style={styles.avatarCircle}>
-              <ThemedText style={styles.avatarEmoji}>💊</ThemedText>
-            </View>
-            <ThemedText style={styles.profileName}>صيدلية شَفَق المركزية</ThemedText>
-            <ThemedText style={styles.profileRole}>صيدلي معتمد • نشط</ThemedText>
-
-            <View style={styles.divider} />
-
-            <PrimaryButton title="تسجيل الخروج" onPress={handleLogout} />
-          </ShafaqCard>
-        </ScrollView>
-      </SafeAreaView>
-    </ThemedView>
-  );
+  return <ThemedView style={styles.container}>
+    <SafeAreaView style={styles.container}>
+      <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={load}/>}>
+        <ThemedText style={styles.title}>حساب الصيدلية</ThemedText>
+        <ThemedText style={styles.body}>إدارة عضويتك وحالة الصيدليات</ThemedText>
+        {!!error && <ThemedText style={styles.error}>{error}</ThemedText>}
+        {!loading && !error && !memberships.length && <ThemedText style={styles.body}>لا توجد عضويات نشطة</ThemedText>}
+        {memberships.map(member => <ShafaqCard key={member.id} variant="elevated" style={styles.card}>
+          <ThemedText style={styles.heading}>{member.pharmacy.name}</ThemedText>
+          <ThemedText style={styles.body}>{member.role === 'OWNER' ? 'مالك الصيدلية' : 'صيدلي'} • {approval[member.pharmacy.approvalStatus] ?? 'غير معروفة'}</ThemedText>
+          <ThemedText style={styles.body}>{member.pharmacy.operationalStatus === 'OPEN' ? 'مفتوحة لاستقبال الطلبات' : 'مغلقة أمام الطلبات الجديدة'}</ThemedText>
+          {member.role === 'OWNER' && member.pharmacy.approvalStatus === 'APPROVED' && <PrimaryButton title={member.pharmacy.operationalStatus === 'OPEN' ? 'إيقاف استقبال الطلبات' : 'فتح الصيدلية لاستقبال الطلبات'} disabled={busy || loading || Boolean(error)} onPress={() => void change(member)}/>}
+        </ShafaqCard>)}
+        <PrimaryButton title="تسجيل الخروج" disabled={busy} onPress={async () => { await logout(); router.replace('/'); }}/>
+      </ScrollView>
+    </SafeAreaView>
+  </ThemedView>;
 }
-
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F4FCFE',
-  },
-  safeArea: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 24,
-  },
-  header: {
-    marginBottom: 24,
-    alignItems: 'flex-end',
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: '#16485C',
-    textAlign: 'right',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#688795',
-    textAlign: 'right',
-  },
-  card: {
-    borderColor: '#D9EEF4',
-    alignItems: 'center',
-    paddingVertical: 32,
-  },
-  avatarCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#DDF7FC',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  avatarEmoji: {
-    fontSize: 32,
-  },
-  profileName: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#16485C',
-    marginBottom: 4,
-    textAlign: 'center',
-  },
-  profileRole: {
-    fontSize: 13,
-    color: '#688795',
-    textAlign: 'center',
-    marginBottom: 24,
-  },
-  divider: {
-    width: '100%',
-    height: 1,
-    backgroundColor: '#D9EEF4',
-    marginBottom: 24,
-  },
+  container: { flex: 1, backgroundColor: '#F1FBFD' },
+  content: { padding: 20, gap: 14, paddingBottom: 40 },
+  title: { fontSize: 24, fontWeight: '800', color: '#16485C', textAlign: 'right' },
+  heading: { fontSize: 17, fontWeight: '700', color: '#16485C', textAlign: 'right' },
+  body: { color: '#527F8C', fontSize: 14, textAlign: 'right' },
+  card: { gap: 10 },
+  error: { color: '#B91C1C', textAlign: 'right' },
 });

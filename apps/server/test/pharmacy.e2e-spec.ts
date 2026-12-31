@@ -817,6 +817,28 @@ it('returns 404 when an admin tries to change a nonexistent pharmacy', async () 
 // PHARMACY MANAGEMENT — OWNER
 // ============================================================
 
+it('lists only the authenticated active pharmacy memberships and hides other pharmacies', async () => {
+    const owner = await createUser('OWNER');
+    const otherOwner = await createUser('OWNER');
+    const pharmacist = await createUser('PHARMACIST');
+    const pharmacy = await createManagedPharmacy(owner.id, { approvalStatus: 'APPROVED', operationalStatus: 'CLOSED' });
+    const unrelated = await createManagedPharmacy(otherOwner.id, { approvalStatus: 'APPROVED', operationalStatus: 'OPEN' });
+    await prisma.pharmacyMember.create({ data: {
+        pharmacyId: pharmacy.id, userId: pharmacist.id, role: 'PHARMACIST', status: 'ACTIVE',
+    } });
+    const getMemberships = async (id: string) => request(app.getHttpServer())
+        .get('/api/v1/pharmacies/my-memberships').set('Authorization', `Bearer ${await createInternalToken(id)}`).expect(200);
+    const mine = await getMemberships(owner.id);
+    expect(mine.body.data.map((row: { pharmacy: { id: string } }) => row.pharmacy.id)).toEqual([pharmacy.id]);
+    expect(mine.body.data[0].pharmacy.operationalStatus).toBe('CLOSED');
+    const pharmac = await getMemberships(pharmacist.id);
+    expect(pharmac.body.data.map((row: { pharmacy: { id: string } }) => row.pharmacy.id)).toEqual([pharmacy.id]);
+    await request(app.getHttpServer()).post(`/api/v1/pharmacies/${unrelated.id}/open`)
+        .set('Authorization', `Bearer ${await createInternalToken(owner.id)}`).expect(404);
+    await request(app.getHttpServer()).post(`/api/v1/pharmacies/${pharmacy.id}/open`)
+        .set('Authorization', `Bearer ${await createInternalToken(pharmacist.id)}`).expect(403);
+});
+
 it('allows an owner to open their approved pharmacy', async () => {
     const owner =
         await createUser('OWNER');

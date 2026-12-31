@@ -1,11 +1,32 @@
-import { router } from 'expo-router'
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { router, useFocusEffect } from 'expo-router'
+import { useCallback, useState } from 'react'
+import { listCustomerConsultations, consultationStatusLabels, type ConsultationSummary } from '@/services/consultations'
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 
 import { ThemedText } from '@/components/themed-text'
 import { ThemedView } from '@/components/themed-view'
 
 export default function ConsultationScreen() {
+    const [consultations, setConsultations] = useState<ConsultationSummary[]>([])
+    const [loading, setLoading] = useState(true)
+    const [error, setError] = useState(false)
+    const [refreshVersion, setRefreshVersion] = useState(0)
+    useFocusEffect(useCallback(() => {
+        const controller = new AbortController()
+        setConsultations([])
+        setLoading(true)
+        setError(false)
+        listCustomerConsultations(controller.signal).then(result => {
+            if (!controller.signal.aborted) setConsultations(result)
+        }).catch(() => {
+            if (!controller.signal.aborted) setError(true)
+        }).finally(() => {
+            if (!controller.signal.aborted) setLoading(false)
+        })
+        return () => { controller.abort(); setConsultations([]) }
+    }, [refreshVersion]))
+    const hasActive = consultations.some(item => ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER'].includes(item.status))
     const handleStartConsultation = () => {
         router.push('/consultation-form')
     }
@@ -16,6 +37,7 @@ export default function ConsultationScreen() {
                 <ScrollView
                     contentContainerStyle={styles.content}
                     showsVerticalScrollIndicator={false}
+                    refreshControl={<RefreshControl refreshing={loading} onRefresh={() => setRefreshVersion(v => v + 1)} />}
                 >
 
                     <View style={styles.header}>
@@ -50,14 +72,16 @@ export default function ConsultationScreen() {
 
                         <Pressable
                             onPress={handleStartConsultation}
+                            disabled={loading || error || hasActive}
                             hitSlop={8}
                             style={({ pressed }) => [
                                 styles.primaryButton,
                                 pressed && styles.pressed,
+                                (loading || error || hasActive) && { opacity: 0.55 },
                             ]}
                         >
                             <ThemedText style={styles.primaryButtonText}>
-                                بدء استشارة جديدة
+                                {hasActive ? 'لديك استشارة نشطة' : 'بدء استشارة جديدة'}
                             </ThemedText>
 
                             <ThemedText style={styles.arrow}>
@@ -73,23 +97,22 @@ export default function ConsultationScreen() {
                         </ThemedText>
                     </View>
 
-                    <View style={styles.emptyCard}>
-
-                        <View style={styles.emptyIcon}>
-                            <ThemedText style={styles.emptyIconText}>
-                                ?
-                            </ThemedText>
+                    {loading ? <ThemedText style={styles.emptyText}>جارٍ تحميل استشاراتك</ThemedText> : error ? (
+                        <Pressable style={styles.emptyCard} onPress={() => setRefreshVersion(v => v + 1)}>
+                            <ThemedText style={styles.emptyTitle}>تعذر تحميل الاستشارات</ThemedText>
+                            <ThemedText style={styles.emptyText}>اضغط لإعادة المحاولة</ThemedText>
+                        </Pressable>
+                    ) : consultations.length ? consultations.map(item => (
+                        <Pressable key={item.id} style={[styles.emptyCard, { marginBottom: 10, alignItems: 'flex-end' }]} onPress={() => router.push({ pathname: '/consultation-chat', params: { id: item.id } })}>
+                            <ThemedText style={styles.emptyTitle}>{consultationStatusLabels[item.status]}</ThemedText>
+                            <ThemedText style={styles.emptyText}>{item.pharmacist?.name || 'استشارة صيدلانية'} · {new Date(item.createdAt).toLocaleDateString('ar')}</ThemedText>
+                        </Pressable>
+                    )) : (
+                        <View style={styles.emptyCard}>
+                            <ThemedText style={styles.emptyTitle}>لا توجد استشارات سابقة</ThemedText>
+                            <ThemedText style={styles.emptyText}>ستظهر استشاراتك السابقة هنا</ThemedText>
                         </View>
-
-                        <ThemedText style={styles.emptyTitle}>
-                            لا توجد استشارات سابقة
-                        </ThemedText>
-
-                        <ThemedText style={styles.emptyText}>
-                            ستظهر استشاراتك السابقة هنا
-                        </ThemedText>
-
-                    </View>
+                    )}
 
                     <View style={styles.noteCard}>
                         <ThemedText style={styles.noteTitle}>

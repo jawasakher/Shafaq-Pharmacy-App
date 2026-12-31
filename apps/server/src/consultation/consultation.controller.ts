@@ -67,7 +67,8 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.listPendingConsultationsForPharmacist(
-        request.user.id, request.user.role,
+        request.user.id,
+        request.user.role,
       ),
     };
   }
@@ -84,7 +85,118 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.assignConsultation(
-        request.user.id, request.user.role, id, dto?.pharmacistId,
+        request.user.id,
+        request.user.role,
+        id,
+        dto?.pharmacistId,
+      ),
+    };
+  }
+
+  @Get('pharmacy/consultations/:id/eligible-pharmacists')
+  @UseGuards(InternalIdentityGuard, RolesGuard)
+  @Roles('OWNER')
+  async eligiblePharmacists(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.listEligiblePharmacists(
+        request.user.id,
+        id,
+      ),
+    };
+  }
+
+  @Get('consultations/:id')
+  @UseGuards(IdentityGuard)
+  async getConsultation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.getConsultation(
+        request.user.id,
+        request.user.role,
+        id,
+      ),
+    };
+  }
+
+  @Post('consultations/:id/start')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(InternalIdentityGuard, RolesGuard)
+  @Roles('PHARMACIST')
+  async startConsultation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.transition(
+        request.user.id,
+        request.user.role,
+        id,
+        'start',
+      ),
+    };
+  }
+
+  @Post('consultations/:id/wait-for-customer')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(InternalIdentityGuard, RolesGuard)
+  @Roles('PHARMACIST')
+  async waitForCustomer(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.transition(
+        request.user.id,
+        request.user.role,
+        id,
+        'wait',
+      ),
+    };
+  }
+
+  @Post('consultations/:id/complete')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(InternalIdentityGuard, RolesGuard)
+  @Roles('PHARMACIST')
+  async completeConsultation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.transition(
+        request.user.id,
+        request.user.role,
+        id,
+        'complete',
+      ),
+    };
+  }
+
+  @Post('consultations/:id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(CustomerIdentityGuard, RolesGuard)
+  @Roles('CUSTOMER')
+  async cancelConsultation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return {
+      success: true,
+      data: await this.consultationService.transition(
+        request.user.id,
+        request.user.role,
+        id,
+        'cancel',
       ),
     };
   }
@@ -98,7 +210,8 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.listMessages(
-        request.user.id, request.user.role,
+        request.user.id,
+        request.user.role,
         id,
       ),
     };
@@ -115,7 +228,8 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.sendMessage(
-        request.user.id, request.user.role,
+        request.user.id,
+        request.user.role,
         id,
         dto.content,
       ),

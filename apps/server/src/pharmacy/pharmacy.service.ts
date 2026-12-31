@@ -50,6 +50,17 @@ export class PharmacyService {
         }
     }
 
+    async listMyMemberships(userId: string, role: string) {
+        if (role !== 'OWNER' && role !== 'PHARMACIST') return [];
+        return this.prisma.pharmacyMember.findMany({
+            where: { userId, role, status: 'ACTIVE', user: { role } },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, role: true, pharmacy: {
+                select: { id: true, name: true, approvalStatus: true, operationalStatus: true },
+            } },
+        });
+    }
+
     async listApplications() {
         return this.prisma.pharmacy.findMany({
             where: {
@@ -277,6 +288,7 @@ export class PharmacyService {
                 id: pharmacyId,
                 approvalStatus: 'APPROVED',
                 operationalStatus: 'CLOSED',
+                ...(actorRole === 'OWNER' ? { members: { some: { userId: actorUserId, role: 'OWNER', status: 'ACTIVE', user: { role: 'OWNER' } } } } : {}),
             },
             data: {
                 operationalStatus: 'OPEN',
@@ -320,6 +332,7 @@ export class PharmacyService {
             where: {
                 id: pharmacyId,
                 operationalStatus: 'OPEN',
+                ...(actorRole === 'OWNER' ? { members: { some: { userId: actorUserId, role: 'OWNER', status: 'ACTIVE', user: { role: 'OWNER' } } } } : {}),
             },
             data: {
                 operationalStatus: 'CLOSED',

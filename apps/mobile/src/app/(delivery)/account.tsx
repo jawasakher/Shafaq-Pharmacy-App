@@ -1,4 +1,6 @@
-import { router } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { apiRequest } from '@/services/api-client';
+import { router, useFocusEffect } from 'expo-router';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -9,6 +11,19 @@ import { ThemedView } from '@/components/themed-view';
 import { logout } from '@/lib/auth';
 
 export default function DeliveryAccountScreen() {
+  const [availability,setAvailability] = useState<string|null>(null);
+  const [error,setError] = useState('');
+  const [busy,setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {setAvailability((await apiRequest<{data:{availability:string}}>('/driver/me')).data.availability); setError('');}
+    catch {setError('تعذر تحميل حالة التواجد');}
+  },[]);
+  useFocusEffect(useCallback(() => {void load();},[load]));
+  const toggle = async () => {
+    setBusy(true);
+    try {await apiRequest('/driver/availability',{method:'POST',body:JSON.stringify({availability:availability==='AVAILABLE'?'OFFLINE':'AVAILABLE'})}); await load();}
+    catch {setError('تعذر تعديل التواجد');} finally {setBusy(false);}
+  };
   const handleLogout = async () => {
     await logout();
     router.replace('/');
@@ -28,8 +43,10 @@ export default function DeliveryAccountScreen() {
               <ThemedText style={styles.avatarEmoji}>🚗</ThemedText>
             </View>
             <ThemedText style={styles.profileName}>سائق توصيل معتمد</ThemedText>
-            <ThemedText style={styles.profileRole}>جاهز لاستقبال الطلبات • متاح</ThemedText>
+            <ThemedText style={styles.profileRole}>{availability === "AVAILABLE" ? "متاح" : availability === "OFFLINE" ? "غير متاح" : availability === "BUSY" ? "مشغول برحلة" : "الحالة غير متاحة"}</ThemedText>
 
+            {error ? <ThemedText>{error}</ThemedText> : null}
+            {availability && availability !== "BUSY" ? <PrimaryButton title={availability === "AVAILABLE" ? "إيقاف التوفر" : "بدء التوفر"} disabled={busy} onPress={toggle}/>: null}
             <View style={styles.divider} />
 
             <PrimaryButton title="تسجيل الخروج" onPress={handleLogout} />

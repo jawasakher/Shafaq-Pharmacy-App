@@ -8,6 +8,7 @@ export class EmailJsOtpDeliveryService implements OtpDeliveryPort {
   private readonly logger = new Logger(EmailJsOtpDeliveryService.name);
 
   async sendOtp(target: string, code: string, name?: string): Promise<void> {
+    if (process.env.NODE_ENV === 'test') throw new Error('External OTP delivery is disabled in tests');
     const serviceId = process.env.EMAILJS_SERVICE_ID;
     const templateId = process.env.EMAILJS_TEMPLATE_ID;
     const publicKey = process.env.EMAILJS_PUBLIC_KEY;

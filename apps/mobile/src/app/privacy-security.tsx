@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -11,63 +11,28 @@ import {
   View,
 } from 'react-native';
 
-const LOCATION_KEY = '@shafaq_location_enabled';
-const NOTIFICATIONS_KEY = '@shafaq_notifications_enabled';
 
 type InfoType = 'data' | 'consultation' | null;
 
 export default function PrivacySecurityScreen() {
-  const [locationEnabled, setLocationEnabled] = useState(true);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [locationEnabled, setLocationEnabled] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [activeInfo, setActiveInfo] = useState<InfoType>(null);
 
   useEffect(() => {
-    loadSettings();
+    let active = true;
+    void readAccountRecord<{location:boolean;notifications:boolean}>('privacy').then(saved => {
+      if (!active) return;
+      setLocationEnabled(Boolean(saved?.location));
+      setNotificationsEnabled(Boolean(saved?.notifications));
+    }).catch(() => { /* permissions remain disabled */ });
+    return () => {active = false;};
   }, []);
-
-  const loadSettings = async () => {
-    try {
-      const savedLocation = await AsyncStorage.getItem(LOCATION_KEY);
-      const savedNotifications = await AsyncStorage.getItem(
-        NOTIFICATIONS_KEY,
-      );
-
-      if (savedLocation !== null) {
-        setLocationEnabled(savedLocation === 'true');
-      }
-
-      if (savedNotifications !== null) {
-        setNotificationsEnabled(savedNotifications === 'true');
-      }
-    } catch (error) {
-      console.log('Error loading privacy settings', error);
-    }
-  };
-
   const handleLocationChange = async (value: boolean) => {
-    setLocationEnabled(value);
-
-    try {
-      await AsyncStorage.setItem(
-        LOCATION_KEY,
-        String(value),
-      );
-    } catch (error) {
-      console.log('Error saving location setting', error);
-    }
+    try { await writeAccountRecord('privacy', {location:value, notifications:notificationsEnabled}); setLocationEnabled(value); } catch { }
   };
-
   const handleNotificationsChange = async (value: boolean) => {
-    setNotificationsEnabled(value);
-
-    try {
-      await AsyncStorage.setItem(
-        NOTIFICATIONS_KEY,
-        String(value),
-      );
-    } catch (error) {
-      console.log('Error saving notification setting', error);
-    }
+    try { await writeAccountRecord('privacy', {location:locationEnabled, notifications:value}); setNotificationsEnabled(value); } catch { }
   };
 
   const closeInfo = () => {

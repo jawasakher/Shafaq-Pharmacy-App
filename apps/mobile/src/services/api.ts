@@ -1,11 +1,12 @@
 import Constants from 'expo-constants';
+import { resolveApiConfig } from './api-config';
 
 const extra = Constants.expoConfig?.extra ?? {};
+const config = resolveApiConfig(
+  process.env.EXPO_PUBLIC_APP_ENV || (extra.appEnvironment as string | undefined),
+  process.env.EXPO_PUBLIC_API_URL || (extra.apiUrl as string | undefined),
+  typeof __DEV__ !== 'undefined' && __DEV__,
+);
 
-const PRODUCTION_API_URL = 'https://shafaq-pharmacy-app-production.up.railway.app/api/v1';
-
-export const API_BASE_URL =
-  (extra.apiUrl as string) ||
-  process.env.EXPO_PUBLIC_API_URL ||
-  PRODUCTION_API_URL;
-
+export const API_BASE_URL = config.url;
+export const APP_ENVIRONMENT = config.environment;

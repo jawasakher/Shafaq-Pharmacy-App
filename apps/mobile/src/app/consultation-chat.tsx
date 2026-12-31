@@ -1,163 +1,124 @@
-import { router } from 'expo-router'
-import { useState } from 'react'
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
+import { useCallback, useRef, useState } from 'react'
 import {
-    KeyboardAvoidingView,
-    Platform,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    TextInput,
-    View,
+    KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View,
 } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
-
 import { ThemedText } from '@/components/themed-text'
 import { ThemedView } from '@/components/themed-view'
-
-type Message = {
-    id: string
-    text: string
-    sender: 'customer' | 'pharmacist'
-}
+import { getConsultation, listConsultationMessages, sendConsultationMessage, changeConsultationState, consultationStatusLabels, type ConsultationDetails, type ConsultationMessage } from '@/services/consultations'
 
 export default function ConsultationChatScreen() {
+    const params = useLocalSearchParams<{ id?: string }>()
+    const id = typeof params.id === 'string' ? params.id : ''
     const [message, setMessage] = useState('')
-    const [messages, setMessages] = useState<Message[]>([
-        {
-            id: '1',
-            text: 'مرحبًا بك في الاستشارة سأراجع المعلومات التي أرسلتها وأساعدك بكل ما أستطيع',
-            sender: 'pharmacist',
-        },
-    ])
-
-    const handleSend = () => {
-        const trimmedMessage = message.trim()
-
-        if (!trimmedMessage) {
-            return
+    const [detail, setDetail] = useState<ConsultationDetails | null>(null)
+    const [messages, setMessages] = useState<ConsultationMessage[]>([])
+    const [loading, setLoading] = useState(true)
+    const [error, setError] = useState('')
+    const [actionError, setActionError] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [confirmation, setConfirmation] = useState<'complete' | 'cancel' | null>(null)
+    const active = useRef(false)
+    const mutating = useRef(false)
+    const version = useRef(0)
+    const refresh = useCallback(async (signal?: AbortSignal) => {
+        const generation = ++version.current
+        if (!id) { setLoading(false); setError('تعذر فتح الاستشارة بدون معرف الطلب'); return }
+        try {
+            const [nextDetail, nextMessages] = await Promise.all([getConsultation(id, signal), listConsultationMessages(id, signal)])
+            if (active.current && !signal?.aborted && generation === version.current) {
+                setDetail(nextDetail); setMessages(nextMessages); setError('')
+            }
+        } catch {
+            // Never retain clinical content after an authorization/network failure.
+            if (active.current && !signal?.aborted && generation === version.current) {
+                setDetail(null); setMessages([]); setError('تعذر فتح الاستشارة تحقق من الاتصال وصلاحية الجلسة')
+            }
+        } finally {
+            if (active.current && !signal?.aborted && generation === version.current) setLoading(false)
         }
-
-        setMessages((currentMessages) => [
-            ...currentMessages,
-            {
-                id: Date.now().toString(),
-                text: trimmedMessage,
-                sender: 'customer',
-            },
-        ])
-
-        setMessage('')
+    }, [id])
+    useFocusEffect(useCallback(() => {
+        const controller = new AbortController()
+        active.current = true
+        setLoading(true); setDetail(null); setMessages([]); setMessage(''); setError(''); setActionError(''); setConfirmation(null); setBusy(false)
+        void refresh(controller.signal)
+        const timer = setInterval(() => { if (!mutating.current) void refresh(controller.signal) }, 10000)
+        return () => { active.current = false; version.current++; controller.abort(); clearInterval(timer); setDetail(null); setMessages([]); setMessage('') }
+    }, [refresh]))
+    const handleSend = async () => {
+        const content = message.trim()
+        if (!content || content.length > 5000 || mutating.current || !detail) return
+        mutating.current = true; version.current++; setBusy(true); setActionError('')
+        try {
+            await sendConsultationMessage(id, content)
+            if (active.current) { setMessage(''); await refresh() }
+        } catch { if (active.current) { setActionError('تعذر تأكيد إرسال الرسالة تحقق من المحادثة قبل إعادة الإرسال'); await refresh() } }
+        finally { mutating.current = false; if (active.current) setBusy(false) }
     }
-
+    const handleAction = async (action: 'start' | 'wait-for-customer' | 'complete' | 'cancel') => {
+        if (mutating.current || !detail) return
+        const description = { start: 'بدء الاستشارة', 'wait-for-customer': 'انتظار رد العميل', complete: 'إنهاء الاستشارة', cancel: 'إلغاء الاستشارة' }[action]
+        mutating.current = true; version.current++; setBusy(true); setActionError('')
+        try { await changeConsultationState(id, action); if (active.current) await refresh() }
+        catch { if (active.current) { setActionError(`تعذر ${description} تحقق من الحالة الحالية`); await refresh() } }
+        finally { mutating.current = false; if (active.current) setBusy(false) }
+    }
+    const pharmacist = detail?.viewerRole === 'PHARMACIST'
+    const writable = !!detail && ['IN_PROGRESS', 'WAITING_FOR_CUSTOMER'].includes(detail.status)
+    const actions: { label: string; action: 'start' | 'wait-for-customer' | 'complete' | 'cancel' }[] = []
+    if (pharmacist && detail?.status === 'ASSIGNED') actions.push({ label: 'بدء الاستشارة', action: 'start' })
+    if (pharmacist && detail?.status === 'IN_PROGRESS') actions.push({ label: 'انتظار رد العميل', action: 'wait-for-customer' }, { label: 'إنهاء الاستشارة', action: 'complete' })
+    if (!pharmacist && detail && ['REQUESTED', 'ASSIGNED'].includes(detail.status)) actions.push({ label: 'إلغاء الاستشارة', action: 'cancel' })
     return (
         <ThemedView style={styles.container}>
             <SafeAreaView style={styles.safeArea}>
-                <KeyboardAvoidingView
-                    style={styles.keyboard}
-                    behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-                    keyboardVerticalOffset={10}
-                >
-
+                <KeyboardAvoidingView style={styles.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={10}>
                     <View style={styles.header}>
-                        <Pressable
-                            onPress={() => router.back()}
-                            hitSlop={8}
-                            style={styles.backButton}
-                        >
-                            <ThemedText style={styles.backText}>
-                                →
-                            </ThemedText>
-                        </Pressable>
-
+                        <Pressable onPress={() => router.back()} hitSlop={8} style={styles.backButton}><ThemedText style={styles.backText}>→</ThemedText></Pressable>
                         <View style={styles.headerInfo}>
-                            <ThemedText style={styles.eyebrow}>
-                                استشارة صيدلانية
-                            </ThemedText>
-
-                            <ThemedText style={styles.title}>
-                                الصيدلي المناوب
-                            </ThemedText>
-
-                            <View style={styles.onlineRow}>
-                                <View style={styles.onlineDot} />
-
-                                <ThemedText style={styles.onlineText}>
-                                    متصل الآن
-                                </ThemedText>
-                            </View>
+                            <ThemedText style={styles.eyebrow}>استشارة صيدلانية</ThemedText>
+                            <ThemedText style={styles.title}>{pharmacist ? detail?.customer.name || 'العميل' : detail?.pharmacist?.name || 'استشارة صيدلانية'}</ThemedText>
+                            {detail && <ThemedText style={styles.onlineText}>{consultationStatusLabels[detail.status]}</ThemedText>}
                         </View>
                     </View>
-
-                    <View style={styles.privateNotice}>
-                        <ThemedText style={styles.privateText}>
-                            هذه المحادثة خاصة بينك وبين الصيدلي
-                        </ThemedText>
-                    </View>
-
-                    <ScrollView
-                        style={styles.messages}
-                        contentContainerStyle={styles.messagesContent}
-                        showsVerticalScrollIndicator={false}
-                        keyboardShouldPersistTaps="handled"
-                    >
-                        {messages.map((item) => (
-                            <View
-                                key={item.id}
-                                style={[
-                                    styles.messageRow,
-                                    item.sender === 'customer'
-                                        ? styles.customerRow
-                                        : styles.pharmacistRow,
-                                ]}
-                            >
-                                <View
-                                    style={[
-                                        styles.messageBubble,
-                                        item.sender === 'customer'
-                                            ? styles.customerBubble
-                                            : styles.pharmacistBubble,
-                                    ]}
-                                >
-                                    <ThemedText
-                                        style={[
-                                            styles.messageText,
-                                            item.sender === 'customer'
-                                                ? styles.customerMessageText
-                                                : styles.pharmacistMessageText,
-                                        ]}
-                                    >
-                                        {item.text}
-                                    </ThemedText>
+                    <View style={styles.privateNotice}><ThemedText style={styles.privateText}>محتوى الاستشارة خاص بالمشاركين المخولين</ThemedText></View>
+                    {loading && <ThemedText style={styles.privateText}>جارٍ تحميل الاستشارة</ThemedText>}
+                    {error ? <Pressable onPress={() => { setLoading(true); void refresh() }} style={styles.privateNotice}><ThemedText accessibilityRole="alert" style={{ color: '#A94040', textAlign: 'center' }}>{error} · إعادة المحاولة</ThemedText></Pressable> : null}
+                    {actionError ? <ThemedText accessibilityRole="alert" style={{ color: '#A94040', textAlign: 'center', margin: 8 }}>{actionError}</ThemedText> : null}
+                    <ScrollView style={styles.messages} contentContainerStyle={styles.messagesContent} keyboardShouldPersistTaps="handled">
+                        {detail && <View style={styles.privateNotice}>
+                            <ThemedText style={styles.privateText}>الأعراض: {detail.symptoms}</ThemedText>
+                            <ThemedText style={styles.privateText}>المدة: {detail.duration} · العمر: {detail.age}</ThemedText>
+                            {detail.currentMedications ? <ThemedText style={styles.privateText}>الأدوية: {detail.currentMedications}</ThemedText> : null}
+                            {detail.allergies ? <ThemedText style={styles.privateText}>الحساسية: {detail.allergies}</ThemedText> : null}
+                            {detail.additionalDetails ? <ThemedText style={styles.privateText}>تفاصيل: {detail.additionalDetails}</ThemedText> : null}
+                        </View>}
+                        {detail && messages.length === 0 && <ThemedText style={[styles.privateText, { margin: 12 }]}>لا توجد رسائل بعد</ThemedText>}
+                        {detail && messages.map(item => {
+                            const own = item.sender.role === detail.viewerRole
+                            return <View key={item.id} style={[styles.messageRow, own ? styles.customerRow : styles.pharmacistRow]}>
+                                <View style={[styles.messageBubble, own ? styles.customerBubble : styles.pharmacistBubble]}>
+                                    <ThemedText style={[styles.messageText, own ? styles.customerMessageText : styles.pharmacistMessageText]}>{item.content}</ThemedText>
                                 </View>
                             </View>
-                        ))}
+                        })}
                     </ScrollView>
-
-                    <View style={styles.inputArea}>
-                        <TextInput
-                            value={message}
-                            onChangeText={setMessage}
-                            placeholder="اكتب رسالتك"
-                            placeholderTextColor="#A5C2C8"
-                            textAlign="right"
-                            multiline
-                            style={styles.input}
-                        />
-
-                        <Pressable
-                            onPress={handleSend}
-                            hitSlop={8}
-                            style={({ pressed }) => [
-                                styles.sendButton,
-                                pressed && styles.pressed,
-                            ]}
-                        >
-                            <ThemedText style={styles.sendIcon}>
-                                ←
-                            </ThemedText>
-                        </Pressable>
-                    </View>
-
+                    {!!actions.length && <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8 }}>
+                        {actions.map(action => <Pressable key={action.action} disabled={busy} onPress={() => { if (action.action === 'complete' || action.action === 'cancel') setConfirmation(action.action); else void handleAction(action.action) }} style={{ backgroundColor: '#D7F3F7', padding: 10, borderRadius: 12, opacity: busy ? 0.6 : 1 }}><ThemedText style={{ color: '#487982', fontWeight: '700' }}>{action.label}</ThemedText></Pressable>)}
+                    </View>}
+                    {confirmation && <View style={styles.privateNotice}>
+                        <ThemedText style={styles.privateText}>{confirmation === 'complete' ? 'هل تريد إنهاء الاستشارة نهائياً' : 'هل تريد إلغاء هذه الاستشارة'}</ThemedText>
+                        <View style={{ flexDirection: 'row-reverse', justifyContent: 'center', gap: 12, marginTop: 8 }}>
+                            <Pressable disabled={busy} onPress={() => { const action = confirmation; setConfirmation(null); void handleAction(action) }}><ThemedText style={{ color: '#A94040', fontWeight: '700' }}>{confirmation === 'complete' ? 'تأكيد الإنهاء' : 'تأكيد الإلغاء'}</ThemedText></Pressable>
+                            <Pressable onPress={() => setConfirmation(null)}><ThemedText style={styles.privateText}>تراجع</ThemedText></Pressable>
+                        </View>
+                    </View>}
+                    {writable ? <View style={styles.inputArea}>
+                        <TextInput value={message} onChangeText={setMessage} placeholder="اكتب رسالتك" placeholderTextColor="#A5C2C8" textAlign="right" multiline maxLength={5000} editable={!busy} style={styles.input} />
+                        <Pressable onPress={() => void handleSend()} disabled={busy || !message.trim()} hitSlop={8} style={[styles.sendButton, (busy || !message.trim()) && { opacity: 0.5 }]}><ThemedText style={styles.sendIcon}>←</ThemedText></Pressable>
+                    </View> : detail ? <ThemedText style={[styles.privateText, { padding: 12 }]}>{['REQUESTED','ASSIGNED'].includes(detail.status) ? 'تتاح المحادثة عندما يبدأ الصيدلي الاستشارة' : 'هذه الاستشارة للقراءة فقط'}</ThemedText> : null}
                 </KeyboardAvoidingView>
             </SafeAreaView>
         </ThemedView>

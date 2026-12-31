@@ -66,7 +66,8 @@ export default function AccountScreen() {
 
   const performLogout = async () => {
     try {
-      await logout();
+      const result = await logout();
+      if (!result.revoked) Alert.alert('تم تسجيل الخروج من الجهاز', 'تعذر تأكيد إلغاء الجلسة على الخادم بسبب الاتصال');
 
       router.replace('/');
     } catch {

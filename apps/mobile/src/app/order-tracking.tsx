@@ -1,371 +1,95 @@
-import { router } from 'expo-router'
-import { Pressable, StyleSheet, View } from 'react-native'
-import { SafeAreaView } from 'react-native-safe-area-context'
-
-import { ThemedText } from '@/components/themed-text'
-import { ThemedView } from '@/components/themed-view'
+import { useCallback, useRef, useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ThemedText } from '@/components/themed-text';
+import { ThemedView } from '@/components/themed-view';
+import { decidePrice, getOrder, orderPharmacy, orderStatusLabel, type Order } from '@/services/orders';
+import { CustomerPrescriptionCard } from '@/components/prescriptions/prescription-cards';
+import { CustomerDeliveryCard } from '@/components/delivery/customer-delivery-card';
 
 export default function OrderTrackingScreen() {
-    const handleBackToHome = () => {
-        router.replace('/')
-    }
+  const { orderId } = useLocalSearchParams<{ orderId?: string }>();
+  const [order, setOrder] = useState<Order>();
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const requestId = useRef(0);
+  const load = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    setError('');
+    try {
+      if (!orderId) throw new Error('Missing order');
+      const result = await getOrder(orderId);
+      if (requestId.current === id) setOrder(result);
+    } catch {
+      if (requestId.current !== id) return;
+      setOrder(undefined);
+      setError('تعذر تحميل الطلب أو لا تملكين صلاحية عرضه');
+    } finally { if (requestId.current === id) setLoading(false); }
+  }, [orderId]);
+  useFocusEffect(useCallback(() => { void load(); return () => { ++requestId.current; setOrder(undefined); }; }, [load]));
 
-    return (
-        <ThemedView style={styles.container}>
-            <SafeAreaView style={styles.safeArea}>
-                <View style={styles.content}>
+  const respond = async (decision: 'ACCEPT' | 'REJECT') => {
+    if (!order || pending.current || order.status !== 'CUSTOMER_CONFIRMATION_PENDING') return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    const id = ++requestId.current;
+    try { const result = await decidePrice(order.id, decision); if (requestId.current === id) setOrder(result); }
+    catch {
+      if (requestId.current === id) setError('تعذر تأكيد القرار حدّثي الطلب للتحقق من حالته');
+    } finally { pending.current = false; setBusy(false); }
+  };
 
-                    <View style={styles.header}>
-                        <ThemedText style={styles.eyebrow}>
-                            تتبع طلبك
-                        </ThemedText>
-
-                        <ThemedText style={styles.title}>
-                            طلبك قيد المراجعة
-                        </ThemedText>
-
-                        <ThemedText style={styles.subtitle}>
-                            الصيدلية تراجع طلبك وتتأكد من توفر الأدوية
-                        </ThemedText>
-                    </View>
-
-                    <View style={styles.statusCard}>
-
-                        <View style={styles.statusIcon}>
-                            <ThemedText style={styles.statusIconText}>
-                                ✓
-                            </ThemedText>
-                        </View>
-
-                        <View style={styles.statusInfo}>
-                            <ThemedText style={styles.statusTitle}>
-                                تم إرسال الطلب
-                            </ThemedText>
-
-                            <ThemedText style={styles.statusText}>
-                                وصل طلبك إلى الصيدلية بنجاح
-                            </ThemedText>
-                        </View>
-
-                    </View>
-
-                    <View style={styles.timeline}>
-
-                        <View style={styles.timelineItem}>
-                            <View style={styles.timelineDotActive}>
-                                <ThemedText style={styles.dotText}>
-                                    ✓
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.timelineContent}>
-                                <ThemedText style={styles.timelineTitle}>
-                                    تم إرسال الطلب
-                                </ThemedText>
-
-                                <ThemedText style={styles.timelineText}>
-                                    طلبك وصل إلى الصيدلية
-                                </ThemedText>
-                            </View>
-                        </View>
-
-                        <View style={styles.line} />
-
-                        <View style={styles.timelineItem}>
-                            <View style={styles.timelineDotCurrent}>
-                                <ThemedText style={styles.dotText}>
-                                    •
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.timelineContent}>
-                                <ThemedText style={styles.timelineTitle}>
-                                    بانتظار تأكيد الصيدلية
-                                </ThemedText>
-
-                                <ThemedText style={styles.timelineText}>
-                                    سيتم التأكد من توفر الأدوية والأسعار
-                                </ThemedText>
-                            </View>
-                        </View>
-
-                        <View style={styles.line} />
-
-                        <View style={styles.timelineItem}>
-                            <View style={styles.timelineDot}>
-                                <ThemedText style={styles.dotText}>
-                                    •
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.timelineContent}>
-                                <ThemedText style={styles.timelineTitleMuted}>
-                                    تجهيز الطلب
-                                </ThemedText>
-                            </View>
-                        </View>
-
-                        <View style={styles.line} />
-
-                        <View style={styles.timelineItem}>
-                            <View style={styles.timelineDot}>
-                                <ThemedText style={styles.dotText}>
-                                    •
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.timelineContent}>
-                                <ThemedText style={styles.timelineTitleMuted}>
-                                    مع مندوب التوصيل
-                                </ThemedText>
-                            </View>
-                        </View>
-
-                        <View style={styles.line} />
-
-                        <View style={styles.timelineItem}>
-                            <View style={styles.timelineDot}>
-                                <ThemedText style={styles.dotText}>
-                                    •
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.timelineContent}>
-                                <ThemedText style={styles.timelineTitleMuted}>
-                                    تم التسليم
-                                </ThemedText>
-                            </View>
-                        </View>
-
-                    </View>
-
-                    <Pressable
-                        onPress={handleBackToHome}
-                        hitSlop={8}
-                        style={({ pressed }) => [
-                            styles.button,
-                            pressed && styles.pressed,
-                        ]}
-                    >
-                        <ThemedText style={styles.buttonText}>
-                            العودة إلى الرئيسية
-                        </ThemedText>
-
-                        <ThemedText style={styles.arrow}>
-                            ←
-                        </ThemedText>
-                    </Pressable>
-
-                </View>
-            </SafeAreaView>
-        </ThemedView>
-    )
+  return <ThemedView style={styles.container}>
+    <SafeAreaView style={styles.container}>
+      <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={load}/>}>
+        <ThemedText style={styles.title}>تتبع طلبك</ThemedText>
+        <Pressable accessibilityRole="button" onPress={() => router.replace('/(tabs)/orders')} style={styles.secondary}>
+          <ThemedText style={styles.secondaryText}>العودة إلى طلباتي</ThemedText>
+        </Pressable>
+        {loading && <ThemedText style={styles.body}>جاري تحميل حالة الطلب</ThemedText>}
+        {!!error && <><ThemedText style={styles.error}>{error}</ThemedText><Pressable style={styles.secondary} onPress={load}><ThemedText style={styles.secondaryText}>إعادة التحميل</ThemedText></Pressable></>}
+        {order && order.id === orderId && <View style={styles.card}>
+          <ThemedText style={styles.heading}>{orderStatusLabel(order.status)}</ThemedText>
+          <ThemedText style={styles.body}>رقم الطلب {order.id}</ThemedText>
+          <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
+          {order.items.map(item => <ThemedText key={item.id} style={styles.body}>{item.medicineName} × {item.quantity}{item.totalPrice != null ? ` • ${item.totalPrice} ${order.currency}` : ''}</ThemedText>)}
+          {order.totalAmount != null && <View style={styles.group}>
+            <ThemedText style={styles.body}>الأدوية {order.medicineSubtotal} {order.currency}</ThemedText>
+            <ThemedText style={styles.body}>التوصيل {order.deliveryFee} {order.currency}</ThemedText>
+            <ThemedText style={styles.heading}>الإجمالي {order.totalAmount} {order.currency}</ThemedText>
+          </View>}
+          {order.status === 'CUSTOMER_CONFIRMATION_PENDING' && order.totalAmount != null && <>
+            <ThemedText style={styles.body}>راجعي السعر النهائي قبل الموافقة</ThemedText>
+            <Pressable accessibilityRole="button" disabled={busy || loading || Boolean(error)} style={styles.button} onPress={() => void respond('ACCEPT')}><ThemedText style={styles.buttonText}>الموافقة على السعر</ThemedText></Pressable>
+            <Pressable accessibilityRole="button" disabled={busy || loading || Boolean(error)} style={styles.secondary} onPress={() => void respond('REJECT')}><ThemedText style={styles.secondaryText}>رفض السعر وإغلاق الطلب</ThemedText></Pressable>
+          </>}
+          {order.status === 'PAYMENT_PENDING' && <ThemedText style={styles.body}>الدفع الإلكتروني غير متاح حالياً ولن يتغير الطلب قبل تأكيد دفع موثوق</ThemedText>}
+          <ThemedText style={styles.heading}>سجل الحالة</ThemedText>
+          <ThemedText style={styles.body}>تم إرسال الطلب</ThemedText>
+          {order.stateHistory?.map((row, i) => <ThemedText key={`${row.timestamp}-${i}`} style={styles.body}>{orderStatusLabel(row.newState)}</ThemedText>)}
+        </View>}
+        {order && order.id === orderId && (order.requiresPrescription || order.prescription) && <CustomerPrescriptionCard orderId={order.id} required={order.requiresPrescription}/>}
+        {order && order.id === orderId && ['READY_FOR_PICKUP','IN_DELIVERY','DELIVERED','COMPLETED'].includes(order.status) && <CustomerDeliveryCard key={order.id} orderId={order.id}/>}
+      </ScrollView>
+    </SafeAreaView>
+  </ThemedView>;
 }
-
 const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: '#F1FBFD',
-    },
-
-    safeArea: {
-        flex: 1,
-    },
-
-    content: {
-        flex: 1,
-        paddingHorizontal: 20,
-        paddingTop: 30,
-    },
-
-    header: {
-        alignItems: 'flex-end',
-    },
-
-    eyebrow: {
-        fontSize: 13,
-        color: '#78AEB8',
-        textAlign: 'right',
-        marginBottom: 8,
-    },
-
-    title: {
-        fontSize: 27,
-        lineHeight: 36,
-        fontWeight: '800',
-        color: '#5F929C',
-        textAlign: 'right',
-    },
-
-    subtitle: {
-        marginTop: 10,
-        fontSize: 14,
-        lineHeight: 23,
-        color: '#83AAB2',
-        textAlign: 'right',
-    },
-
-    statusCard: {
-        marginTop: 26,
-        padding: 20,
-        borderRadius: 24,
-        backgroundColor: '#E9F9FC',
-        borderWidth: 1,
-        borderColor: '#BDE8EF',
-        flexDirection: 'row-reverse',
-        alignItems: 'center',
-    },
-
-    statusIcon: {
-        width: 58,
-        height: 58,
-        borderRadius: 20,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: '#D7F3F7',
-        borderWidth: 1,
-        borderColor: '#9DDFE9',
-    },
-
-    statusIconText: {
-        fontSize: 30,
-        fontWeight: '800',
-        color: '#45B8CC',
-    },
-
-    statusInfo: {
-        flex: 1,
-        marginRight: 14,
-        alignItems: 'flex-end',
-    },
-
-    statusTitle: {
-        fontSize: 17,
-        fontWeight: '800',
-        color: '#6899A3',
-        textAlign: 'right',
-    },
-
-    statusText: {
-        marginTop: 5,
-        fontSize: 13,
-        lineHeight: 21,
-        color: '#83AAB2',
-        textAlign: 'right',
-    },
-
-    timeline: {
-        marginTop: 28,
-    },
-
-    timelineItem: {
-        flexDirection: 'row-reverse',
-        alignItems: 'center',
-    },
-
-    timelineDotActive: {
-        width: 38,
-        height: 38,
-        borderRadius: 14,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: '#45B8CC',
-    },
-
-    timelineDotCurrent: {
-        width: 38,
-        height: 38,
-        borderRadius: 14,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: '#D7F3F7',
-        borderWidth: 2,
-        borderColor: '#45B8CC',
-    },
-
-    timelineDot: {
-        width: 38,
-        height: 38,
-        borderRadius: 14,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: '#E9F9FC',
-        borderWidth: 1,
-        borderColor: '#CDEDF2',
-    },
-
-    dotText: {
-        fontSize: 18,
-        fontWeight: '800',
-        color: '#45B8CC',
-    },
-
-    timelineContent: {
-        flex: 1,
-        marginRight: 14,
-        alignItems: 'flex-end',
-    },
-
-    timelineTitle: {
-        fontSize: 15,
-        fontWeight: '800',
-        color: '#6899A3',
-        textAlign: 'right',
-    },
-
-    timelineTitleMuted: {
-        fontSize: 15,
-        fontWeight: '700',
-        color: '#9ABBC1',
-        textAlign: 'right',
-    },
-
-    timelineText: {
-        marginTop: 4,
-        fontSize: 12,
-        lineHeight: 19,
-        color: '#83AAB2',
-        textAlign: 'right',
-    },
-
-    line: {
-        width: 2,
-        height: 22,
-        marginRight: 18,
-        backgroundColor: '#CDEDF2',
-    },
-
-    button: {
-        minHeight: 58,
-        marginTop: 'auto',
-        marginBottom: 18,
-        borderRadius: 19,
-        paddingHorizontal: 18,
-        flexDirection: 'row-reverse',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        backgroundColor: '#45B8CC',
-        borderWidth: 1,
-        borderColor: '#63C7D6',
-    },
-
-    buttonText: {
-        color: '#FFFFFF',
-        fontSize: 16,
-        fontWeight: '800',
-    },
-
-    arrow: {
-        color: '#FFFFFF',
-        fontSize: 23,
-    },
-
-    pressed: {
-        opacity: 0.78,
-        transform: [
-            {
-                scale: 0.985,
-            },
-        ],
-    },
-})
+  container: { flex: 1, backgroundColor: '#F1FBFD' },
+  content: { padding: 20, gap: 14, paddingBottom: 40 },
+  title: { fontSize: 28, fontWeight: '800', color: '#16485C', textAlign: 'right' },
+  heading: { fontSize: 17, fontWeight: '700', color: '#16485C', textAlign: 'right' },
+  body: { color: '#527F8C', fontSize: 14, textAlign: 'right' },
+  card: { padding: 16, borderRadius: 18, backgroundColor: 'white', borderColor: '#BDE8EF', borderWidth: 1, gap: 10 },
+  group: { gap: 6, borderTopColor: '#BDE8EF', borderTopWidth: 1, paddingTop: 10 },
+  button: { minHeight: 44, backgroundColor: '#087EA4', borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  buttonText: { color: 'white', fontWeight: '700' },
+  secondary: { minHeight: 42, borderRadius: 14, borderColor: '#087EA4', borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  secondaryText: { color: '#087EA4', fontWeight: '700' },
+  error: { color: '#B91C1C', textAlign: 'right' },
+});

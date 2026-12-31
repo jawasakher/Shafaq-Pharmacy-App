@@ -1,43 +1,57 @@
 
 import { router } from 'expo-router';
 import * as Location from 'expo-location';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useState } from 'react';
+import { Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
+import { useOrderDraft } from '@/lib/order-draft';
 
 export default function DeliveryLocationScreen() {
+    const [loading, setLoading] = useState(false);
+    const [manual, setManual] = useState(false);
+    const [latitudeText, setLatitudeText] = useState('');
+    const [longitudeText, setLongitudeText] = useState('');
+    const draft = useOrderDraft();
+    const proceed = (latitude:string, longitude:string) => {
+        if (draft.isRestoring) return;
+        if (!latitude.trim() || !longitude.trim() || !Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude)) || Math.abs(Number(latitude)) > 90 || Math.abs(Number(longitude)) > 180) {
+            Alert.alert('موقع غير صالح', 'أدخلي إحداثيات موقع التسليم الفعلية'); return;
+        }
+        // Do not put private location coordinates in browser history or route URLs.
+        draft.setLocation({latitude: latitude.trim(), longitude: longitude.trim()});
+        router.push('/pharmacies');
+    };
     const handleContinue = async () => {
+        if (loading) return;
+        setLoading(true);
         try {
-            const { status } =
-                await Location.requestForegroundPermissionsAsync();
+            const saved = await readAccountRecord<{location:boolean;notifications:boolean}>('privacy');
+            if (saved && !saved.location) {
+                Alert.alert('مشاركة الموقع متوقفة', 'يمكنك تفعيلها من إعدادات الخصوصية أو إدخال إحداثيات موقع التسليم يدوياً'); setManual(true);
+                return;
+            }
+            const { status } = await Location.requestForegroundPermissionsAsync();
 
             if (status !== 'granted') {
+                Alert.alert('إذن الموقع غير متاح', 'يمكنك إدخال إحداثيات موقع التسليم الفعلية يدوياً'); setManual(true);
                 return;
             }
 
+            await writeAccountRecord('privacy', {location:true, notifications:Boolean(saved?.notifications)});
             const location = await Location.getCurrentPositionAsync({
                 accuracy: Location.Accuracy.High,
             });
 
             const { latitude, longitude } = location.coords;
 
-            console.log('Shafaq user location:', {
-                latitude,
-                longitude,
-            });
-
-            router.push({
-                pathname: '/pharmacies',
-                params: {
-                    latitude: latitude.toString(),
-                    longitude: longitude.toString(),
-                },
-            });
-        } catch (error) {
-            console.error('Location error:', error);
-        }
+            proceed(latitude.toString(), longitude.toString());
+        } catch {
+            Alert.alert('تعذر تحديد الموقع', 'تحقق من إعدادات الموقع أو أدخل الإحداثيات يدوياً'); setManual(true);
+        } finally { setLoading(false); }
     };
 
     return (
@@ -77,6 +91,7 @@ export default function DeliveryLocationScreen() {
 
                     <Pressable
                         onPress={handleContinue}
+                        disabled={loading}
                         hitSlop={8}
                         style={({ pressed }) => [
                             styles.button,
@@ -84,13 +99,15 @@ export default function DeliveryLocationScreen() {
                         ]}
                     >
                         <ThemedText style={styles.buttonText}>
-                            تحديد الموقع والمتابعة
+                            {loading ? 'جار تحديد الموقع' : 'تحديد الموقع والمتابعة'}
                         </ThemedText>
 
                         <ThemedText style={styles.arrow}>
                             ←
                         </ThemedText>
                     </Pressable>
+                    <Pressable onPress={() => setManual(!manual)} disabled={loading} style={{padding:18}}><ThemedText style={{textAlign:'center',color:'#16485C'}}>إدخال الموقع يدوياً</ThemedText></Pressable>
+                    {manual && <View style={{gap:10}}><ThemedText>انسخي إحداثيات موقع التسليم من الخريطة واكتبي العنوان في مرحلة المراجعة</ThemedText><TextInput value={latitudeText} onChangeText={setLatitudeText} placeholder="خط العرض" style={{borderWidth:1,borderColor:'#9DDFE9',padding:12,borderRadius:12}}/><TextInput value={longitudeText} onChangeText={setLongitudeText} placeholder="خط الطول" style={{borderWidth:1,borderColor:'#9DDFE9',padding:12,borderRadius:12}}/><Pressable style={styles.button} onPress={() => proceed(latitudeText,longitudeText)}><ThemedText style={styles.buttonText}>متابعة الموقع المحدد</ThemedText></Pressable></View>}
 
                 </View>
             </SafeAreaView>

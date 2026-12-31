@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiRequest } from '@/services/api-client';
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -11,58 +11,18 @@ import {
     View,
 } from 'react-native';
 
-const PERSONAL_DATA_KEY = '@shafaq_personal_data';
-
 export default function PersonalDataScreen() {
     const [name, setName] = useState('');
     const [phone, setPhone] = useState('');
-    const [email, setEmail] = useState('');
-
+    const [error, setError] = useState(false);
     useEffect(() => {
-        loadPersonalData();
+        let active = true;
+        apiRequest<{success:boolean; data:{name:string;phone:string}}>('/me').then(res => {
+            if (!active) return;
+            setName(res.data.name || res.data.phone); setPhone(res.data.phone);
+        }, () => { if (active) setError(true); });
+        return () => { active = false; };
     }, []);
-
-    const loadPersonalData = async () => {
-        try {
-            const savedData = await AsyncStorage.getItem(PERSONAL_DATA_KEY);
-
-            if (savedData) {
-                const data = JSON.parse(savedData);
-
-                setName(data.name ?? '');
-                setPhone(data.phone ?? '');
-                setEmail(data.email ?? '');
-            }
-        } catch (error) {
-            console.log('Error loading personal data', error);
-        }
-    };
-
-    const handleSave = async () => {
-        try {
-            const personalData = {
-                name,
-                phone,
-                email,
-            };
-
-            await AsyncStorage.setItem(
-                PERSONAL_DATA_KEY,
-                JSON.stringify(personalData),
-            );
-
-            Alert.alert('تم الحفظ', 'تم حفظ بياناتك الشخصية بنجاح');
-
-            router.back();
-        } catch (error) {
-            Alert.alert(
-                'تعذر الحفظ',
-                'حدث خطأ أثناء حفظ بياناتك',
-            );
-
-            console.log('Error saving personal data', error);
-        }
-    };
 
     return (
         <View style={styles.container}>
@@ -95,7 +55,7 @@ export default function PersonalDataScreen() {
                     <TextInput
                         style={styles.input}
                         value={name}
-                        onChangeText={setName}
+                        editable={false}
                         textAlign="right"
                         placeholder="أدخل اسمك"
                         placeholderTextColor="#A0BEC3"
@@ -106,32 +66,19 @@ export default function PersonalDataScreen() {
                     <TextInput
                         style={styles.input}
                         value={phone}
-                        onChangeText={setPhone}
+                        editable={false}
                         textAlign="right"
                         keyboardType="phone-pad"
                         placeholder="أدخل رقم هاتفك"
                         placeholderTextColor="#A0BEC3"
                     />
 
-                    <Text style={styles.label}>البريد الإلكتروني</Text>
-
-                    <TextInput
-                        style={styles.input}
-                        value={email}
-                        onChangeText={setEmail}
-                        textAlign="right"
-                        keyboardType="email-address"
-                        placeholder="أدخل بريدك الإلكتروني"
-                        placeholderTextColor="#A0BEC3"
-                    />
+                    <Text style={styles.subtitle}>هذه المعلومات من حسابك الفعلي ولا يمكن تغيير رقم الهاتف دون التحقق من الهوية</Text>
+                    {error && <Text style={styles.subtitle}>تعذر تحميل بيانات الحساب يرجى المحاولة لاحقاً</Text>}
                 </View>
 
-                <TouchableOpacity
-                    style={styles.saveButton}
-                    activeOpacity={0.8}
-                    onPress={handleSave}
-                >
-                    <Text style={styles.saveText}>حفظ التغييرات</Text>
+                <TouchableOpacity style={styles.saveButton} activeOpacity={0.8} onPress={() => router.back()}>
+                    <Text style={styles.saveText}>العودة</Text>
                 </TouchableOpacity>
             </ScrollView>
         </View>

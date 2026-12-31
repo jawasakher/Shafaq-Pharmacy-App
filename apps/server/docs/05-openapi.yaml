@@ -461,48 +461,136 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
-  /prescriptions:
+  /orders/{orderId}/prescription:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Prescriptions]
-      summary: Create a prescription upload
-      description: |
-        Prescription content is private. The API must return only access
-        information authorized for the current customer or assigned pharmacist.
+      summary: Attach the initial private prescription to an owned order
+      description: An exact byte-for-byte retry returns the original version; a different image conflicts.
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [orderId, file]
+              required: [file]
               properties:
-                orderId:
-                  type: string
-                  format: uuid
                 file:
                   type: string
                   format: binary
       responses:
         '201':
-          description: Prescription created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /orders/{orderId}/prescriptions:
-    parameters:
-      - $ref: '#/components/parameters/OrderId'
+          description: Prescription metadata and latest version
+        '409':
+          $ref: '#/components/responses/Conflict'
     get:
       tags: [Prescriptions]
-      summary: List prescriptions for an order
+      summary: View own or assigned prescription metadata
+      description: Customer or responsible pharmacist only. Download URL requires bearer authentication and a current actor-bound signed token.
       responses:
         '200':
-          description: Authorized prescription metadata
+          description: Private metadata with temporary download URL
+        '403':
+          description: Access denied
+        '404':
+          description: No prescription
+
+  /prescriptions/{prescriptionId}/review:
+    post:
+      tags: [Prescriptions]
+      summary: Responsible pharmacist reviews the explicitly displayed version
+      parameters:
+        - name: prescriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, version]
+              properties:
+                decision:
+                  type: string
+                  enum: [ACCEPT, REUPLOAD]
+                version:
+                  type: integer
+                  minimum: 1
+                rejectionReason:
+                  type: string
+                  description: Required for REUPLOAD
+                reviewNotes:
+                  type: string
+      responses:
+        '201':
+          description: Review recorded for the exact current version
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /prescriptions/{prescriptionId}/reupload:
+    post:
+      tags: [Prescriptions]
+      summary: Customer uploads a replacement after a reupload request
+      parameters:
+        - name: prescriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: New private version
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /prescriptions/file:
+    get:
+      tags: [Prescriptions]
+      summary: Read the latest private image with bearer authentication and an actor-bound temporary token
+      description: Current customer ownership or active pharmacist assignment is rechecked. Superseded links are denied and responses are not cacheable.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Image bytes
           content:
-            application/json:
+            image/jpeg:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Superseded or unavailable file
 
   /payments:
     post:
@@ -813,26 +901,22 @@ paths:
   /consultations:
     get:
       tags: [Consultations]
-      summary: List consultations visible to the current user
-      description: |
-        Pharmacists see only consultations assigned to them.
-        Customers see their own consultations.
-        Admins do not receive consultation chat content through normal
-        administrative access.
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+      summary: List the customer's own consultation metadata
       responses:
         '200':
-          description: Consultation list
+          description: Customer consultation list
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsultationListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
       tags: [Consultations]
       summary: Create a consultation request
-      description: Only one active consultation is allowed per customer.
+      description: Customer only; at most one active consultation per customer.
       requestBody:
         required: true
         content:
@@ -841,11 +925,52 @@ paths:
               $ref: '#/components/schemas/CreateConsultationInput'
       responses:
         '201':
-          description: Consultation created
+          description: Consultation created with REQUESTED status
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConsultationResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /pharmacy/consultations:
+    get:
+      tags: [Consultations]
+      summary: List eligible assignment queue and assigned consultation metadata
+      description: Owners see only metadata; pharmacists see eligible pending metadata and consultations assigned to them. Clinical details are excluded from all list responses.
+      responses:
+        '200':
+          description: Consultation metadata list with canRead and assignmentMode where appropriate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationListResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /pharmacy/consultations/{consultationId}/eligible-pharmacists:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    get:
+      tags: [Consultations]
+      summary: List eligible active pharmacists for owner assignment
+      description: Owner only; target pharmacists must be active members of an approved pharmacy shared with the owner and selected consultation.
+      responses:
+        '200':
+          description: List of eligible pharmacist identifiers and names
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, const: true }
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ConsultationParticipant'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -854,10 +979,11 @@ paths:
       - $ref: '#/components/parameters/ConsultationId'
     get:
       tags: [Consultations]
-      summary: Get an authorized consultation
+      summary: Get private consultation details
+      description: Customer or currently eligible assigned pharmacist only; never owner, admin, driver, or unassigned staff.
       responses:
         '200':
-          description: Consultation
+          description: Private consultation and authenticated viewerRole
           content:
             application/json:
               schema:
@@ -865,16 +991,114 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /consultations/{consultationId}/assign:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    post:
+      tags: [Consultations]
+      summary: Atomically assign a REQUESTED consultation to an eligible pharmacist
+      description: Owner must specify pharmacistId; pharmacist may only claim for themselves. Returns metadata with ASSIGNED status.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pharmacistId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Assignment metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /consultations/{consultationId}/start:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    post:
+      tags: [Consultations]
+      summary: Assigned pharmacist starts ASSIGNED consultation (IN_PROGRESS)
+      responses:
+        '200':
+          description: Updated consultation metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /consultations/{consultationId}/wait-for-customer:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    post:
+      tags: [Consultations]
+      summary: Assigned pharmacist requests customer response (WAITING_FOR_CUSTOMER)
+      responses:
+        '200':
+          description: Updated consultation metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /consultations/{consultationId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    post:
+      tags: [Consultations]
+      summary: Assigned pharmacist completes an IN_PROGRESS consultation (COMPLETED)
+      responses:
+        '200':
+          description: Updated consultation metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /consultations/{consultationId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ConsultationId'
+    post:
+      tags: [Consultations]
+      summary: Customer cancels their REQUESTED or ASSIGNED consultation (CANCELLED)
+      responses:
+        '200':
+          description: Updated consultation metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsultationResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /consultations/{consultationId}/messages:
     parameters:
       - $ref: '#/components/parameters/ConsultationId'
     get:
       tags: [Consultations]
       summary: Get private consultation messages
-      description: Only the customer and assigned pharmacist may access content.
+      description: Only the customer and currently eligible assigned pharmacist may access content.
       responses:
         '200':
-          description: Private messages
+          description: Private messages in chronological order
           content:
             application/json:
               schema:
@@ -884,27 +1108,35 @@ paths:
     post:
       tags: [Consultations]
       summary: Send a private consultation message
+      description: Allowed only in IN_PROGRESS or WAITING_FOR_CUSTOMER; a customer response moves WAITING_FOR_CUSTOMER to IN_PROGRESS atomically.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [body]
+              required: [content]
               properties:
-                body:
+                content:
                   type: string
                   minLength: 1
                   maxLength: 5000
       responses:
-        '201':
-          description: Message sent
+        '200':
+          description: Message persisted
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required: [success, data]
+                properties:
+                  success: { type: boolean, const: true }
+                  data:
+                    $ref: '#/components/schemas/ConsultationMessage'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /notifications:
     get:
@@ -1748,121 +1980,98 @@ components:
 
     CreateConsultationInput:
       type: object
-      required: [symptoms, duration, age, currentMedications, allergies]
+      required: [symptoms, duration, age]
       properties:
-        symptoms:
-          type: string
-          minLength: 1
-          maxLength: 5000
-        duration:
-          type: string
-          maxLength: 500
-        age:
-          type: integer
-          minimum: 0
-          maximum: 130
-        currentMedications:
-          type: string
-          maxLength: 3000
-        allergies:
-          type: string
-          maxLength: 3000
-        details:
-          type: string
-          maxLength: 5000
+        symptoms: { type: string, minLength: 1, maxLength: 5000 }
+        duration: { type: string, minLength: 1, maxLength: 500 }
+        age: { type: integer, minimum: 0, maximum: 130 }
+        currentMedications: { type: string, maxLength: 3000 }
+        allergies: { type: string, maxLength: 3000 }
+        additionalDetails: { type: string, maxLength: 5000 }
+        pharmacyId: { type: string, format: uuid }
+
+    ConsultationParticipant:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: [string, 'null'] }
 
     Consultation:
       type: object
-      required: [id, customerId, status]
+      required: [id, status, createdAt, updatedAt]
       properties:
-        id:
-          type: string
-          format: uuid
-        customerId:
-          type: string
-          format: uuid
-        assignedPharmacistId:
-          type: string
-          format: uuid
-          nullable: true
+        id: { type: string, format: uuid }
         status:
           $ref: '#/components/schemas/ConsultationStatus'
-        createdAt:
-          type: string
-          format: date-time
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        pharmacyId: { type: [string, 'null'], format: uuid }
+        pharmacy:
+          oneOf:
+            - $ref: '#/components/schemas/ConsultationParticipant'
+            - type: 'null'
+        pharmacist:
+          oneOf:
+            - $ref: '#/components/schemas/ConsultationParticipant'
+            - type: 'null'
+        canRead: { type: boolean }
+        assignmentMode: { type: string, enum: [SELF, OWNER] }
+        viewerRole: { type: string, enum: [CUSTOMER, PHARMACIST] }
+        customer:
+          $ref: '#/components/schemas/ConsultationParticipant'
+        symptoms: { type: string }
+        duration: { type: string }
+        age: { type: integer }
+        currentMedications: { type: [string, 'null'] }
+        allergies: { type: [string, 'null'] }
+        additionalDetails: { type: [string, 'null'] }
 
     ConsultationResponse:
       type: object
-      required: [success, requestId, data]
+      required: [success, data]
       properties:
-        success:
-          type: boolean
-          const: true
-        requestId:
-          type: string
+        success: { type: boolean, const: true }
+        requestId: { type: string }
         data:
           $ref: '#/components/schemas/Consultation'
 
     ConsultationListResponse:
       type: object
-      required: [success, requestId, data]
+      required: [success, data]
       properties:
-        success:
-          type: boolean
-          const: true
-        requestId:
-          type: string
+        success: { type: boolean, const: true }
+        requestId: { type: string }
         data:
-          type: object
-          required: [items]
-          properties:
-            items:
-              type: array
-              items:
-                $ref: '#/components/schemas/Consultation'
-            nextCursor:
-              type: string
-              nullable: true
+          type: array
+          items:
+            $ref: '#/components/schemas/Consultation'
 
     ConsultationMessage:
       type: object
-      required: [id, consultationId, senderUserId, body, createdAt]
+      required: [id, sender, content, createdAt]
       properties:
-        id:
-          type: string
-          format: uuid
-        consultationId:
-          type: string
-          format: uuid
-        senderUserId:
-          type: string
-          format: uuid
-        body:
-          type: string
-        createdAt:
-          type: string
-          format: date-time
+        id: { type: string, format: uuid }
+        content: { type: string }
+        createdAt: { type: string, format: date-time }
+        sender:
+          allOf:
+            - $ref: '#/components/schemas/ConsultationParticipant'
+            - type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [CUSTOMER, PHARMACIST] }
 
     MessageListResponse:
       type: object
-      required: [success, requestId, data]
+      required: [success, data]
       properties:
-        success:
-          type: boolean
-          const: true
-        requestId:
-          type: string
+        success: { type: boolean, const: true }
+        requestId: { type: string }
         data:
-          type: object
-          required: [items]
-          properties:
-            items:
-              type: array
-              items:
-                $ref: '#/components/schemas/ConsultationMessage'
-            nextCursor:
-              type: string
-              nullable: true
+          type: array
+          items:
+            $ref: '#/components/schemas/ConsultationMessage'
 
     Notification:
       type: object

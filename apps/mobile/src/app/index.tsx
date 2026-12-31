@@ -77,6 +77,9 @@ export default function RoleSelectionScreen() {
                 </View>
               </View>
             </Pressable>
+            <Pressable onPress={() => router.push('/auth/login?role=admin' as any)} style={{alignSelf:'center', padding:12}}>
+              <ThemedText style={styles.roleSub}>دخول الإدارة المصرح بها</ThemedText>
+            </Pressable>
           </View>
         </ScrollView>
       </SafeAreaView>
