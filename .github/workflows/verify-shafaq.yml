@@ -1,0 +1,93 @@
+name: Verify Shafaq (isolated)
+
+on:
+  pull_request:
+  push:
+    branches: ['fix/shafaq-*', 'migration/server-into-app']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: Server isolation, migrations and regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      # These are disposable runner-only credentials, never repository secrets.
+      TEST_DATABASE_URL: postgresql://shafaq_ci:synthetic_ci_only@127.0.0.1:55432/shafaq_ci_test
+      SHAFAQ_OTP_HASH_SECRET: synthetic-ci-only-otp-hash-key-0123456789abcdef
+      SHAFAQ_STORAGE_SIGNING_SECRET: synthetic-ci-only-storage-key-0123456789abcdef
+      SHAFAQ_ENABLE_RELEASE_UPDATES: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/server/package-lock.json
+      - name: Start disposable PostgreSQL on loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name shafaq-ci-db --network host \
+            -e POSTGRES_USER=shafaq_ci -e POSTGRES_PASSWORD=synthetic_ci_only \
+            -e POSTGRES_DB=shafaq_ci_test -e PGPORT=55432 \
+            postgres:17-alpine -p 55432 -c listen_addresses=127.0.0.1
+          for i in {1..30}; do
+            if docker exec shafaq-ci-db pg_isready -h 127.0.0.1 -p 55432 -U shafaq_ci -d shafaq_ci_test; then break; fi
+            sleep 2
+          done
+          docker exec shafaq-ci-db pg_isready -h 127.0.0.1 -p 55432 -U shafaq_ci -d shafaq_ci_test
+          identity="$(docker exec -e PGPASSWORD=synthetic_ci_only shafaq-ci-db psql -h 127.0.0.1 -p 55432 -U shafaq_ci -d shafaq_ci_test -Atc 'SELECT current_database(),host(inet_server_addr()),inet_server_port()')"
+          test "$identity" = 'shafaq_ci_test|127.0.0.1|55432'
+          docker exec -e PGPASSWORD=synthetic_ci_only shafaq-ci-db psql -h 127.0.0.1 -p 55432 -U shafaq_ci -d shafaq_ci_test -v ON_ERROR_STOP=1 -c "COMMENT ON DATABASE shafaq_ci_test IS 'SHAFQ_ISOLATED_TEST_DATABASE_V1'"
+      - name: Install locked server dependencies
+        working-directory: apps/server
+        run: npm ci --no-audit --no-fund
+      - name: Migrate and validate schema
+        working-directory: apps/server
+        run: |
+          npm run test:db:prepare
+          npx --no-install prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - name: Compile, lint and run tests
+        working-directory: apps/server
+        run: |
+          npm run build
+          npx --no-install tsc --noEmit
+          npm run lint
+          npm test
+          npm run test:e2e
+      - name: Stop disposable database
+        if: always()
+        run: docker stop shafaq-ci-db || true
+  mobile:
+    name: Mobile typecheck, lint, transport tests and exports
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_PUBLIC_APP_ENV: test
+      EXPO_PUBLIC_API_URL: http://127.0.0.1:3000/api/v1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - name: Install locked mobile dependencies
+        working-directory: apps/mobile
+        run: npm ci --no-audit --no-fund
+      - name: Validate mobile
+        working-directory: apps/mobile
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npx --no-install expo export --platform web --output-dir dist-ci-web
+          npx --no-install expo export --platform android --output-dir dist-ci-android

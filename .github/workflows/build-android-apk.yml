@@ -1,9 +1,6 @@
 name: Build & Release Android APK
 
 on:
-  push:
-    branches:
-      - migration/server-into-app
   workflow_dispatch:
     inputs:
       release_channel:
@@ -14,6 +11,11 @@ on:
           - preview
           - production
         default: preview
+      production_readiness_ack:
+        description: "Confirm all operational and device acceptance gates are documented and approved (production only)"
+        required: true
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,16 +25,42 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify-shafaq.yml
+    permissions:
+      contents: read
+
   build-and-release:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && (inputs.release_channel == 'preview' || github.ref == 'refs/heads/migration/server-into-app')
     name: Native Gradle APK Build & Release
+    environment: ${{ inputs.release_channel == 'production' && 'production' || 'preview' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.release_channel || 'preview' }}
+      RELEASE_CHANNEL: ${{ inputs.release_channel }}
+      EXPO_PUBLIC_APP_ENV: ${{ inputs.release_channel }}
+      EXPO_PUBLIC_API_URL: ${{ inputs.release_channel == 'preview' && vars.SHAFAQ_PREVIEW_API_URL || '' }}
+      EXPO_NO_TELEMETRY: '1'
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Validate explicit release API environment
+        shell: bash
+        env:
+          RELEASE_READINESS_ACK: ${{ inputs.production_readiness_ack }}
+          RELEASE_APPROVED: ${{ vars.SHAFAQ_PRODUCTION_RELEASE_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_CHANNEL" == "production" && ( "$RELEASE_READINESS_ACK" != "true" || "$RELEASE_APPROVED" != "true" ) ]]; then
+            echo '::error::Production release requires independently verified operational readiness and owner approval.'
+            exit 1
+          fi
+          if [[ "$RELEASE_CHANNEL" == "preview" ]]; then
+            node -e 'const u = new URL(process.env.EXPO_PUBLIC_API_URL); if (u.protocol !== "https:" || u.hostname === "shafaq-pharmacy-app-production.up.railway.app" || u.pathname !== "/api/v1" || u.username || u.password || u.search || u.hash) process.exit(1)'
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -393,21 +421,13 @@ jobs:
           fi
           echo "Verified GitHub Release $TAG_NAME and both uploaded assets."
 
-      - name: Send Telegram Notification
-        if: success()
+      # Release notification is handled by the separately approved signed webhook.
+      # Keep older releases and assets intact; no automatic deletion.
+      - name: Optional Telegram release notification
+        if: success() && inputs.release_channel == 'production' && vars.SHAFAQ_ENABLE_TELEGRAM_RELEASE == 'true'
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DOWNLOAD_URL: "https://github.com/${{ github.repository }}/releases/download/${{ env.TAG_NAME }}/shafaq.apk"
         shell: bash
-        run: |
-          chmod +x .github/scripts/send-telegram.sh
-          bash .github/scripts/send-telegram.sh
-
-      - name: Cleanup Old Releases (Keep Only Latest)
-        if: success() && (github.event_name != 'workflow_dispatch' || inputs.release_channel == 'production')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          chmod +x .github/scripts/cleanup-releases.sh
-          bash .github/scripts/cleanup-releases.sh
+        run: bash .github/scripts/send-telegram.sh

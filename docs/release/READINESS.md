@@ -1,0 +1,19 @@
+# Shafaq staged release readiness gates
+
+These changes are draft-only and must not be merged or published simply because tests pass.
+
+## Isolated verification
+
+- `apps/server`: set `NODE_ENV=test`, a marked loopback `TEST_DATABASE_URL` and synthetic OTP/storage signing keys. Run `npm run test:db:prepare`, `prisma migrate diff`, `npm run build`, `tsc --noEmit`, lint, unit and E2E. Do not use production URLs; no reset, push or destructive migration.
+- `apps/mobile`: `EXPO_PUBLIC_APP_ENV=test` and `EXPO_PUBLIC_API_URL=http://127.0.0.1:3000/api/v1`; `npm run typecheck`, `npm run lint`, `npm test`, `expo export --platform web`, `expo export --platform android`. The executable Android bundle must also be tested on a device with a synthetic environment; JS export is not an APK or a device test.
+- PR verification runs a throwaway loopback PostgreSQL cluster and does not publish artifacts or send notifications. Android release is manual only, requires the verification jobs to pass, and production is limited to the designated branch and requires explicit manual readiness acknowledgment plus owner-managed `SHAFAQ_PRODUCTION_RELEASE_APPROVED=true` in the protected production environment. This flag is not an automated proof and was not set. Preview uses an explicit HTTPS staging API URL (repository variable `SHAFAQ_PREVIEW_API_URL`), not the established production host. Existing releases are retained. The verified APK signing/checksum gate remains mandatory.
+
+## Operational configuration still required
+
+- Native mobile sessions/drafts use SecureStore; browser preview retains tokens/drafts in memory only, and reload requires reauthentication. Legacy plaintext session/address/profile keys are invalidated. Pending order key is saved before submission, and authenticated reconciliation prevents creating a second order if the first response was lost. Prescription image bytes remain transient; re-select after restart. Native storage availability/size must be validated on actual devices.
+- Server browser CORS is exact-origin allowlist `SHAFAQ_CORS_ORIGINS` (HTTPS only in production). Native non-browser clients may authenticate without Origin. `SHAFAQ_TRUSTED_PROXIES` must reflect verified proxy IP/CIDRs; never trust untrusted forwarded headers. Production does not load test credentials. Real provider services remain disabled in tests.
+- No real Sham Cash payment release until official merchant/authentication, webhook, amount/currency, replay and settlement contract is implemented and independently validated. Tests use synthetic records only; actual paid state cannot be fabricated from the client.
+- Provision a verified OTP/phone-ownership recovery/enrollment channel, rotate historical credentials, securely provision new OTP HMAC and storage/MFA key material. Do not paste secrets into chat or Git.
+- Configure a private persistent volume for prescription storage with encryption, retention and backup checks. No real patient records were used. Verify consent and clinical-prescription policies before launch.
+- Configure release notifications deliberately (`SHAFAQ_ENABLE_RELEASE_UPDATES=true` in production only, signed GitHub release webhook, matching repo, canonical APK + digest). Signed event is claimed once via AuditLog; a failed external send requires operator reconciliation. Direct arbitrary release broadcasts disabled. No release notification or deployment was performed in verification.
+- Administrative exception/reassignment and cash handling policies need formal approval; do not infer custody rules. Consultation expiry/recovery policies not specified must be agreed. Confirm approved delivery-pricing parameters as well (the server refuses to quote without an explicit fee configuration; tests used synthetic values). Payment remains a release blocker. No readiness claim until approved workflows and actual Android, storage, deployment and operational checks are complete.
