@@ -1,11 +1,12 @@
-import 'dotenv/config';
+import { config } from 'dotenv';
+
+if (process.env.NODE_ENV !== 'test') config();
 
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 
-import { AppModule } from './app.module.js';
-
 async function bootstrap() {
+  const { AppModule } = await import('./app.module.js');
   const rawPort = process.env.PORT;
   const port = rawPort ? parseInt(rawPort, 10) : 3000;
 
@@ -27,7 +28,7 @@ async function bootstrap() {
   console.log(`BOOTSTRAP: Shafaq API is successfully listening on http://0.0.0.0:${port}`);
 }
 
-bootstrap().catch((err) => {
-  console.error('FATAL BOOTSTRAP ERROR:', err);
+bootstrap().catch(() => {
+  console.error('FATAL BOOTSTRAP ERROR: Shafaq API failed to start safely');
   process.exit(1);
 });

@@ -950,13 +950,7 @@ export class OrdersService {
         pharmacyId: string,
         userId: string,
     ) {
-        const membership = await tx.pharmacyMember.findFirst({
-            where: { pharmacyId, userId, status: 'ACTIVE' },
-            select: { id: true },
-        });
-        if (!membership) {
-            throw new BadRequestException('User is not an active pharmacy member');
-        }
+        return this.requireTransferMembership(tx, pharmacyId, userId);
     }
 
     private async requireTransferMembership(
@@ -970,6 +964,7 @@ export class OrdersService {
                 userId,
                 status: 'ACTIVE',
                 role: { in: ['OWNER', 'PHARMACIST'] },
+                pharmacy: { approvalStatus: 'APPROVED' },
             },
             select: { id: true, role: true },
         });

@@ -1,12 +1,13 @@
+import { randomBytes } from 'node:crypto';
 
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
-import { AuthSessionService } from '../src/identity/auth-session.service.js';
+import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -25,6 +26,7 @@ describe('Pharmacy API (e2e)', () => {
         `+963991${Date.now().toString().slice(-6)}${++phoneSequence}`;
 
     beforeEach(async () => {
+        process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex');
         const moduleFixture: TestingModule =
             await Test.createTestingModule({
                 imports: [AppModule],
@@ -54,14 +56,6 @@ describe('Pharmacy API (e2e)', () => {
                     },
                 });
             }
-
-            await prisma.pharmacy.deleteMany({
-                where: {
-                    name: {
-                        startsWith: 'E2E Pharmacy ',
-                    },
-                },
-            });
 
             if (createdUserIds.size > 0) {
                 await prisma.user.deleteMany({
@@ -140,15 +134,7 @@ describe('Pharmacy API (e2e)', () => {
     async function createInternalToken(
         userId: string,
     ) {
-        const sessions =
-            app.get(AuthSessionService);
-
-        const session =
-            await sessions.createInternalSession(
-                userId,
-            );
-
-        return session.token;
+        return createFixtureInternalToken(app, userId);
     }
 
     async function createPendingPharmacy(
@@ -240,7 +226,7 @@ describe('Pharmacy API (e2e)', () => {
         ];
 
         const pharmacies =
-            await prisma.pharmacy.createMany({
+            await prisma.pharmacy.createManyAndReturn({
                 data: [
                     {
                         name: testNames[0],
@@ -281,25 +267,8 @@ describe('Pharmacy API (e2e)', () => {
                 ],
             });
 
-        expect(pharmacies.count).toBe(5);
-
-        const created =
-            await prisma.pharmacy.findMany({
-                where: {
-                    name: {
-                        in: testNames,
-                    },
-                },
-                select: {
-                    id: true,
-                },
-            });
-
-        for (const pharmacy of created) {
-            createdPharmacyIds.add(
-                pharmacy.id,
-            );
-        }
+        for (const pharmacy of pharmacies) createdPharmacyIds.add(pharmacy.id);
+        expect(pharmacies).toHaveLength(5);
 
         const response = await request(
             app.getHttpServer(),
@@ -448,6 +417,8 @@ describe('Pharmacy API (e2e)', () => {
             });
 
         expect(user?.role).toBe('OWNER');
+        await request(app.getHttpServer()).get('/api/v1/me')
+            .set('Authorization', `Bearer ${token}`).expect(401);
     });
 
     // ============================================================
@@ -1055,6 +1026,7 @@ it('allows an active owner to add, list, and deactivate a pharmacist', async () 
         }),
     ]);
 
+    const pharmacistToken = await createInternalToken(pharmacist.id);
     const removed = await request(app.getHttpServer())
         .delete(
             `/api/v1/pharmacies/${pharmacy.id}/pharmacists/${pharmacist.id}`,
@@ -1066,6 +1038,7 @@ it('allows an active owner to add, list, and deactivate a pharmacist', async () 
         userId: pharmacist.id,
         status: 'INACTIVE',
     });
+    await request(app.getHttpServer()).get('/api/v1/me').set('Authorization', `Bearer ${pharmacistToken}`).expect(401);
 });
 
 it('rejects a pharmacist and an owner from another pharmacy from managing membership', async () => {
@@ -1406,4 +1379,9 @@ it('does not allow closing an already closed pharmacy', async () => {
         'Pharmacy cannot be closed from its current state',
     );
 });
+    it('does not return synthetic pharmacies when database fails', async () => {
+        const spy = vi.spyOn(prisma.pharmacy, 'findMany').mockRejectedValueOnce(new Error('synthetic outage'));
+        try { await request(app.getHttpServer()).get('/api/v1/pharmacies').expect(503); }
+        finally { spy.mockRestore(); }
+    });
 });

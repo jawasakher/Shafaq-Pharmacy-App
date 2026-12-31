@@ -1,160 +1,178 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  HttpException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
-
 import { PrismaService } from '../prisma/prisma.service.js';
 
-type DevSession = {
-  id: string;
-  userId: string;
-  type: 'CUSTOMER' | 'INTERNAL' | 'PRE_MFA';
-  tokenHash: string;
-  expiresAt: Date;
-  revokedAt: Date | null;
-  user: {
-    id: string;
-    phone: string;
-    name: string | null;
-    role: string;
-  };
-};
+type SessionType = 'CUSTOMER' | 'INTERNAL' | 'PRE_MFA';
 
 @Injectable()
 export class AuthSessionService {
-  private readonly logger = new Logger(AuthSessionService.name);
-  private readonly devSessions = new Map<string, DevSession>();
-
   constructor(private readonly prisma: PrismaService) {}
 
-  async createCustomerSession(userId: string, userPhone?: string, userName?: string) {
-    return this.createSession(userId, 'CUSTOMER', 30 * 24 * 60 * 60 * 1000, userPhone, userName, 'CUSTOMER');
+  async createCustomerSession(userId: string) {
+    return this.createSession(userId, 'CUSTOMER', 30 * 24 * 60 * 60 * 1000);
   }
-
-  async createInternalSession(userId: string, userPhone?: string, userName?: string, role: string = 'PHARMACIST') {
-    return this.createSession(userId, 'INTERNAL', 8 * 60 * 60 * 1000, userPhone, userName, role);
+  async createInternalSession(userId: string) {
+    return this.createSession(userId, 'INTERNAL', 8 * 60 * 60 * 1000);
   }
-
-  async createPreMfaSession(userId: string, userPhone?: string, userName?: string) {
-    return this.createSession(userId, 'PRE_MFA', 10 * 60 * 1000, userPhone, userName, 'ADMIN');
+  async createPreMfaSession(userId: string) {
+    return this.createSession(userId, 'PRE_MFA', 10 * 60 * 1000);
   }
 
   private async createSession(
     userId: string,
-    type: 'CUSTOMER' | 'INTERNAL' | 'PRE_MFA',
+    type: SessionType,
     lifetimeMs: number,
-    userPhone?: string,
-    userName?: string,
-    role: string = 'CUSTOMER',
   ) {
     const rawToken = randomBytes(32).toString('base64url');
-    const tokenHash = this.hash(rawToken);
-    const expiresAt = new Date(Date.now() + lifetimeMs);
-
     try {
+      const user = await this.prisma.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: { role: true },
+      });
+      if (
+        (type === 'INTERNAL' &&
+          (user.role === 'ADMIN' || user.role === 'CUSTOMER')) ||
+        (type === 'PRE_MFA' && user.role !== 'ADMIN') ||
+        (type === 'CUSTOMER' && user.role !== 'CUSTOMER')
+      )
+        throw new UnauthorizedException('Invalid session type for role');
       const session = await this.prisma.authSession.create({
         data: {
           userId,
           type,
-          tokenHash,
-          expiresAt,
+          tokenHash: this.hash(rawToken),
+          expiresAt: new Date(Date.now() + lifetimeMs),
         },
       });
-
       return {
         sessionId: session.id,
         token: rawToken,
         expiresAt: session.expiresAt,
       };
-    } catch (dbError: any) {
-      this.logger.warn(`Database session creation failed (${dbError?.message || dbError}). Falling back to in-memory session.`);
-
-      const devSessionId = `dev-session-${Date.now()}-${randomBytes(4).toString('hex')}`;
-      const devSession: DevSession = {
-        id: devSessionId,
-        userId,
-        type,
-        tokenHash,
-        expiresAt,
-        revokedAt: null,
-        user: {
-          id: userId,
-          phone: userPhone || '+963991000000',
-          name: userName || 'مستخدم شفق',
-          role,
-        },
-      };
-
-      this.devSessions.set(tokenHash, devSession);
-
-      return {
-        sessionId: devSessionId,
-        token: rawToken,
-        expiresAt,
-      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Session service unavailable');
     }
   }
 
-  async authenticate(token: string, expectedType?: 'CUSTOMER' | 'INTERNAL' | 'PRE_MFA') {
-    const tokenHash = this.hash(token);
-
+  async authenticate(token: string, expectedType?: SessionType) {
     try {
       const session = await this.prisma.authSession.findUnique({
-        where: { tokenHash },
+        where: { tokenHash: this.hash(token) },
         include: { user: true },
       });
-
-      if (session) {
-        if (
-          (expectedType && session.type !== expectedType) ||
-          (!expectedType && session.type === 'PRE_MFA') ||
-          session.revokedAt ||
-          session.expiresAt <= new Date()
-        ) {
-          throw new UnauthorizedException('Invalid or expired session');
-        }
-        return session.user;
+      if (
+        !session ||
+        (expectedType && session.type !== expectedType) ||
+        (!expectedType && session.type === 'PRE_MFA') ||
+        session.revokedAt ||
+        session.expiresAt <= new Date() ||
+        (session.type === 'CUSTOMER' && session.user.role !== 'CUSTOMER') ||
+        (session.type === 'PRE_MFA' && session.user.role !== 'ADMIN') ||
+        (session.type === 'INTERNAL' && session.user.role === 'CUSTOMER') ||
+        (session.type === 'INTERNAL' &&
+          session.user.role === 'ADMIN' &&
+          (!session.mfaVerifiedAt ||
+            !session.user.mfaEnabled ||
+            !session.user.mfaSecret))
+      ) {
+        throw new UnauthorizedException('Invalid or expired session');
       }
-    } catch (dbError) {
-      if (dbError instanceof UnauthorizedException) {
-        throw dbError;
-      }
-      this.logger.warn('Database auth failed, checking in-memory session cache.');
+      return session.user;
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Session service unavailable');
     }
-
-    const devSession = this.devSessions.get(tokenHash);
-
-    if (
-      !devSession ||
-      (expectedType && devSession.type !== expectedType) ||
-      (!expectedType && devSession.type === 'PRE_MFA') ||
-      devSession.revokedAt ||
-      devSession.expiresAt <= new Date()
-    ) {
-      throw new UnauthorizedException('Invalid or expired session');
-    }
-
-    return devSession.user;
   }
 
-  async revoke(token: string) {
-    const tokenHash = this.hash(token);
+  /** Consume the PRE_MFA token and the TOTP counter atomically before issuing
+   * an internal session. A second request cannot reuse either credential. */
+  async promotePreMfa(
+    token: string,
+    userId: string,
+    encryptedSecret: string,
+    counter: number,
+    enable: boolean,
+  ) {
+    const rawToken = randomBytes(32).toString('base64url');
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const revoked = await tx.authSession.updateMany({
+          where: {
+            tokenHash: this.hash(token),
+            userId,
+            type: 'PRE_MFA',
+            revokedAt: null,
+            mfaAttempts: { lt: 5 },
+            expiresAt: { gt: new Date() },
+          },
+          data: { revokedAt: new Date() },
+        });
+        if (revoked.count !== 1)
+          throw new UnauthorizedException('Invalid or expired session');
+        const updated = await tx.user.updateMany({
+          where: {
+            id: userId,
+            role: 'ADMIN',
+            mfaSecret: encryptedSecret,
+            mfaEnabled: !enable,
+            OR: [{ mfaLastCounter: null }, { mfaLastCounter: { lt: counter } }],
+          },
+          data: { mfaEnabled: true, mfaLastCounter: counter },
+        });
+        if (updated.count !== 1)
+          throw new UnauthorizedException('Invalid or reused MFA code');
+        const session = await tx.authSession.create({
+          data: {
+            userId,
+            type: 'INTERNAL',
+            mfaVerifiedAt: new Date(),
+            tokenHash: this.hash(rawToken),
+            expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000),
+          },
+        });
+        return {
+          sessionId: session.id,
+          token: rawToken,
+          expiresAt: session.expiresAt,
+        };
+      });
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw new ServiceUnavailableException('Session service unavailable');
+    }
+  }
 
+  async recordMfaFailure(token: string) {
     try {
       await this.prisma.authSession.updateMany({
         where: {
-          tokenHash,
+          tokenHash: this.hash(token),
+          type: 'PRE_MFA',
           revokedAt: null,
+          expiresAt: { gt: new Date() },
+          mfaAttempts: { lt: 5 },
         },
-        data: {
-          revokedAt: new Date(),
-        },
+        data: { mfaAttempts: { increment: 1 } },
       });
     } catch {
-      // Ignore DB error
+      throw new ServiceUnavailableException('Session service unavailable');
     }
+  }
 
-    const devSession = this.devSessions.get(tokenHash);
-    if (devSession) {
-      devSession.revokedAt = new Date();
+  async revoke(token: string) {
+    try {
+      await this.prisma.authSession.updateMany({
+        where: { tokenHash: this.hash(token), revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    } catch {
+      throw new ServiceUnavailableException('Session service unavailable');
     }
   }
 

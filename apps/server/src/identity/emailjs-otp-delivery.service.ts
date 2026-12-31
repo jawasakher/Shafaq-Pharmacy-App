@@ -8,15 +8,14 @@ export class EmailJsOtpDeliveryService implements OtpDeliveryPort {
   private readonly logger = new Logger(EmailJsOtpDeliveryService.name);
 
   async sendOtp(target: string, code: string, name?: string): Promise<void> {
-    const serviceId = process.env.EMAILJS_SERVICE_ID || 'service_xkcg30e';
-    const templateId = process.env.EMAILJS_TEMPLATE_ID || 'template_x9cej8i';
-    const publicKey = process.env.EMAILJS_PUBLIC_KEY || 'ZxMMJkm-_M6bVhfLD';
-    const privateKey = process.env.EMAILJS_PRIVATE_KEY || 'fzOoY3T0c5MuOr-ce4Wv1';
+    const serviceId = process.env.EMAILJS_SERVICE_ID;
+    const templateId = process.env.EMAILJS_TEMPLATE_ID;
+    const publicKey = process.env.EMAILJS_PUBLIC_KEY;
+    const privateKey = process.env.EMAILJS_PRIVATE_KEY;
 
-    // 1. ALWAYS print the OTP code in local server logs
-    console.log('\n======================================================');
-    console.log(`🔑 [SHAFAQ OTP CODE FOR ${target}]: ==> ${code} <==`);
-    console.log('======================================================\n');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+      throw new Error('Configured OTP transport requires an email destination');
+    }
 
     // 2. Try Nodemailer if SMTP / Gmail credentials are configured
     const smtpUser = process.env.SMTP_USER || process.env.GMAIL_USER;
@@ -38,24 +37,27 @@ export class EmailJsOtpDeliveryService implements OtpDeliveryPort {
           subject: 'رمز التحقق الخاص بك من منصة شَفَق 🛡️',
           html: `
             <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; color: #16485C; background-color: #F4FCFE;">
-              <h2>مرحباً ${name || 'مستخدم شفق'}،</h2>
+              <h2>مرحباً مستخدم شفق،</h2>
               <p>رمز التحقق (OTP) الخاص بك لإكمال الدخول إلى منصة شَفَق هو:</p>
               <h1 style="color: #19A9CC; letter-spacing: 4px;">${code}</h1>
               <p>هذا الرمز صالح لمدة 5 دقائق فقط. لا تشاركه مع أي شخص.</p>
             </div>
           `,
         });
-        this.logger.log(`OTP delivered directly to ${target} via Nodemailer Gmail SMTP`);
+        this.logger.log('OTP delivered via SMTP');
         return;
-      } catch (smtpError) {
-        this.logger.warn(`Nodemailer SMTP failed: ${smtpError}`);
+      } catch {
+        this.logger.warn('SMTP delivery failed');
       }
     }
 
     // 3. Send via EmailJS SDK passing ALL common variable names for templates
+    if (!serviceId || !templateId || !publicKey || !privateKey) {
+      throw new Error('OTP delivery provider is not configured');
+    }
     try {
       emailjs.init({ publicKey, privateKey });
-      const res = await emailjs.send(serviceId, templateId, {
+      await emailjs.send(serviceId, templateId, {
         to_email: target,
         email: target,
         user_email: target,
@@ -78,9 +80,9 @@ export class EmailJsOtpDeliveryService implements OtpDeliveryPort {
         number: code,
       });
 
-      this.logger.log(`OTP successfully delivered to ${target} via EmailJS (Status: ${res.status})`);
-    } catch (error: any) {
-      this.logger.error(`Could not dispatch EmailJS email: ${error?.text || error?.message || error}`);
+      this.logger.log('OTP delivered via EmailJS');
+    } catch {
+      throw new Error('OTP delivery failed');
     }
   }
 }

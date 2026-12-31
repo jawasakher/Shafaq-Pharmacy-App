@@ -1,5 +1,10 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  randomBytes,
+} from 'node:crypto';
 
 const BASE32_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -35,7 +40,9 @@ export class TotpService {
   decryptSecret(encryptedSecret: string): string {
     const parts = encryptedSecret.split(':');
     if (parts.length !== 3) {
-      throw new InternalServerErrorException('Invalid encrypted MFA secret format');
+      throw new InternalServerErrorException(
+        'Invalid encrypted MFA secret format',
+      );
     }
     const [ivHex, authTagHex, encryptedHex] = parts;
     const key = this.getEncryptionKey();
@@ -49,16 +56,28 @@ export class TotpService {
     return decrypted;
   }
 
-  getTotpUri(secret: string, accountName: string, issuer: string = 'Shafaq'): string {
+  getTotpUri(
+    secret: string,
+    accountName: string,
+    issuer: string = 'Shafaq',
+  ): string {
     const encodedIssuer = encodeURIComponent(issuer);
     const encodedAccount = encodeURIComponent(accountName);
     return `otpauth://totp/${encodedIssuer}:${encodedAccount}?secret=${secret}&issuer=${encodedIssuer}&algorithm=SHA1&digits=6&period=30`;
   }
 
   verifyTotp(plainSecret: string, token: string, window: number = 1): boolean {
-    const cleanToken = token.trim();
+    return this.verifiedCounter(plainSecret, token, window) !== null;
+  }
+
+  verifiedCounter(
+    plainSecret: string,
+    token: string,
+    window = 1,
+  ): number | null {
+    const cleanToken = typeof token === 'string' ? token.trim() : '';
     if (!/^\d{6}$/.test(cleanToken)) {
-      return false;
+      return null;
     }
 
     const nowSeconds = Math.floor(Date.now() / 1000);
@@ -66,13 +85,16 @@ export class TotpService {
     const currentCounter = Math.floor(nowSeconds / step);
 
     for (let delta = -window; delta <= window; delta++) {
-      const expectedToken = this.generateTotpCode(plainSecret, currentCounter + delta);
+      const expectedToken = this.generateTotpCode(
+        plainSecret,
+        currentCounter + delta,
+      );
       if (expectedToken === cleanToken) {
-        return true;
+        return currentCounter + delta;
       }
     }
 
-    return false;
+    return null;
   }
 
   private generateTotpCode(secret: string, counter: number): string {

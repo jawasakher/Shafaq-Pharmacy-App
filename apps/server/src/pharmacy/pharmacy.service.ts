@@ -2,6 +2,7 @@
 import {
     BadRequestException,
     Injectable,
+    ServiceUnavailableException,
     NotFoundException,
 } from '@nestjs/common';
 
@@ -45,18 +46,7 @@ export class PharmacyService {
                 },
             });
         } catch {
-            return [
-                {
-                    id: 'dev-pharmacy-1',
-                    name: 'صيدلية الشفاء المركزية',
-                    phone: '+963991000000',
-                    address: 'دمشق - ساحة المرجة',
-                    latitude: 33.5138,
-                    longitude: 36.2765,
-                    approvalStatus: 'APPROVED',
-                    operationalStatus: 'OPEN',
-                },
-            ];
+            throw new ServiceUnavailableException('Pharmacy directory unavailable');
         }
     }
 
@@ -229,16 +219,20 @@ export class PharmacyService {
             );
         }
 
-        return this.prisma.pharmacyMember.update({
-            where: { id: membership.id },
-            data: { status: 'INACTIVE' },
-            select: {
-                id: true,
-                pharmacyId: true,
-                userId: true,
-                role: true,
-                status: true,
-            },
+        return this.prisma.$transaction(async tx => {
+            const changed = await tx.pharmacyMember.updateMany({
+                where: { id: membership.id, status: 'ACTIVE', role: 'PHARMACIST' },
+                data: { status: 'INACTIVE' },
+            });
+            if (changed.count !== 1) throw new BadRequestException('Pharmacist membership is already inactive');
+            await tx.authSession.updateMany({
+                where: { userId, type: 'INTERNAL', revokedAt: null },
+                data: { revokedAt: new Date() },
+            });
+            return tx.pharmacyMember.findUniqueOrThrow({
+                where: { id: membership.id },
+                select: { id: true, pharmacyId: true, userId: true, role: true, status: true },
+            });
         });
     }
 
@@ -363,54 +357,63 @@ export class PharmacyService {
             | 'REJECTED'
             | 'SUSPENDED',
     ) {
-        const result = await this.prisma.pharmacy.updateMany({
-            where: {
-                id: pharmacyId,
-                approvalStatus: expectedStatus,
-            },
-            data: {
-                approvalStatus: nextStatus,
-                ...(nextStatus === 'SUSPENDED'
-                    ? {
-                        operationalStatus: 'CLOSED',
-                    }
-                    : {}),
-            },
-        });
+        return this.prisma.$transaction(async tx => {
+            const result = await tx.pharmacy.updateMany({
+                where: {
+                    id: pharmacyId,
+                    approvalStatus: expectedStatus,
+                },
+                data: {
+                    approvalStatus: nextStatus,
+                    ...(nextStatus === 'SUSPENDED'
+                        ? {
+                            operationalStatus: 'CLOSED',
+                        }
+                        : {}),
+                },
+            });
 
-        if (result.count === 0) {
-            const pharmacy =
-                await this.prisma.pharmacy.findUnique({
-                    where: {
-                        id: pharmacyId,
-                    },
-                    select: {
-                        id: true,
-                        approvalStatus: true,
-                    },
-                });
+            if (result.count === 0) {
+                const pharmacy =
+                    await tx.pharmacy.findUnique({
+                        where: {
+                            id: pharmacyId,
+                        },
+                        select: {
+                            id: true,
+                            approvalStatus: true,
+                        },
+                    });
 
-            if (!pharmacy) {
-                throw new NotFoundException(
-                    'Pharmacy not found',
+                if (!pharmacy) {
+                    throw new NotFoundException(
+                        'Pharmacy not found',
+                    );
+                }
+
+                throw new BadRequestException(
+                    `Invalid pharmacy approval transition from ${pharmacy.approvalStatus}`,
                 );
             }
 
-            throw new BadRequestException(
-                `Invalid pharmacy approval transition from ${pharmacy.approvalStatus}`,
-            );
-        }
-
-        return this.prisma.pharmacy.findUniqueOrThrow({
-            where: {
-                id: pharmacyId,
-            },
-            select: {
-                id: true,
-                name: true,
-                approvalStatus: true,
-                operationalStatus: true,
-            },
+            if (nextStatus === 'SUSPENDED') {
+                const members = await tx.pharmacyMember.findMany({ where: { pharmacyId, status: 'ACTIVE' }, select: { userId: true } });
+                await tx.authSession.updateMany({
+                    where: { userId: { in: members.map(member => member.userId) }, type: 'INTERNAL', revokedAt: null },
+                    data: { revokedAt: new Date() },
+                });
+            }
+            return tx.pharmacy.findUniqueOrThrow({
+                where: {
+                    id: pharmacyId,
+                },
+                select: {
+                    id: true,
+                    name: true,
+                    approvalStatus: true,
+                    operationalStatus: true,
+                },
+            });
         });
     }
 
@@ -419,6 +422,13 @@ export class PharmacyService {
         input: PharmacyApplicationInput,
     ) {
         return this.prisma.$transaction(async (tx) => {
+            const claimed = await tx.user.updateMany({ where: { id: userId, role: 'CUSTOMER' }, data: { role: 'OWNER' } });
+            if (claimed.count !== 1) throw new BadRequestException('Only customer accounts may apply for ownership');
+            // A customer token must never inherit privileged OWNER access.
+            await tx.authSession.updateMany({
+                where: { userId, type: 'CUSTOMER', revokedAt: null },
+                data: { revokedAt: new Date() },
+            });
             const pharmacy = await tx.pharmacy.create({
                 data: {
                     name: input.name.trim(),
@@ -461,14 +471,6 @@ export class PharmacyService {
                 },
             });
 
-            await tx.user.update({
-                where: {
-                    id: userId,
-                },
-                data: {
-                    role: 'OWNER',
-                },
-            });
 
             return pharmacy;
         });

@@ -193,6 +193,7 @@ model User {
   role       UserRole @default(CUSTOMER)
   mfaSecret  String?
   mfaEnabled Boolean  @default(false)
+  mfaLastCounter Int?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -230,12 +231,21 @@ model DeviceToken {
   @@index([userId])
 }
 
+model OtpRateLimitBucket {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+
+  @@index([resetAt])
+}
+
 model OtpChallenge {
   id         String    @id @default(uuid())
   phoneHash  String
   purpose    String    @default("CUSTOMER")
   activeKey  String?   @unique
   codeHash   String
+  deliveryTargetHash String?
   expiresAt  DateTime
   consumedAt DateTime?
   attempts   Int       @default(0)
@@ -253,6 +263,8 @@ model AuthSession {
   tokenHash String      @unique
   expiresAt DateTime
   revokedAt DateTime?
+  mfaVerifiedAt DateTime?
+  mfaAttempts Int @default(0)
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
 

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
@@ -5,7 +6,7 @@ import { App } from 'supertest/types.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
-import { AuthSessionService } from '../src/identity/auth-session.service.js';
+import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -25,6 +26,7 @@ describe('Orders API (e2e)', () => {
         `+963991${Date.now().toString().slice(-6)}${++phoneSequence}`;
 
     beforeEach(async () => {
+        process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex');
         const moduleFixture: TestingModule =
             await Test.createTestingModule({
                 imports: [AppModule],
@@ -145,15 +147,7 @@ describe('Orders API (e2e)', () => {
     async function createInternalToken(
         userId: string,
     ) {
-        const sessions =
-            app.get(AuthSessionService);
-
-        const session =
-            await sessions.createInternalSession(
-                userId,
-            );
-
-        return session.token;
+        return createFixtureInternalToken(app, userId);
     }
 
     async function createPharmacy(

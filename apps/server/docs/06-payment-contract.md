@@ -650,3 +650,22 @@ The frontend is never authoritative for payment success.
 A timeout is not automatically a failure.
 UNKNOWN is a first-class state.
 Provider-specific details must be verified before implementation.
+
+## Current P0 release gate
+
+The legacy route `POST /api/v1/payments/webhook` is disabled unconditionally.
+It returns HTTP 503 with code `PAYMENT_PROVIDER_UNAVAILABLE` without reading
+or writing payment, payment-event, or order records. Unverified payloads are
+not retained. There is no environment/configuration bypass; this is not a
+payment simulator and must not be used to advance a real order to PAID.
+
+The canonical authenticated provider route remains a future contract. Real
+payment creation, verification and reconciliation are not implemented. Before
+enabling payment, obtain the officially verified Sham Cash merchant contract,
+including its authentication, transaction and event identities, amount and
+currency semantics, replay handling, reconciliation and sandbox requirements.
+Then implement verification of the original request, match authoritative
+persisted financial references, enforce event uniqueness and atomic state
+transitions, test duplicate/concurrent/conflicting results, and test with
+synthetic or authorized sandbox data only. Do not infer the contract from
+unofficial SDKs or payload examples.

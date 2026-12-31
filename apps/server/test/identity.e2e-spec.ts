@@ -7,8 +7,10 @@ import { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
+import { AuthRateLimitService } from '../src/identity/auth-rate-limit.service.js';
 import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import { TotpService } from '../src/identity/totp.service.js';
 
 // Independent RFC 4226/6238 fixture from a public test secret, not a bypass.
@@ -31,7 +33,11 @@ describe('Identity authentication (e2e)', () => {
   let prisma: PrismaService;
   let sessions: AuthSessionService;
 
+  // Unique synthetic secret per test creates distinct HMAC buckets without resetting database data.
+  beforeEach(() => { process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex'); });
+
   beforeAll(async () => {
+    process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -219,10 +225,10 @@ describe('Identity authentication (e2e)', () => {
       },
     });
 
-    const session = await sessions.createInternalSession(user.id);
+    const token = await createFixtureInternalToken(app, user.id);
 
     const authenticated = await sessions.authenticate(
-      session.token,
+      token,
       'INTERNAL',
     );
 
@@ -230,7 +236,7 @@ describe('Identity authentication (e2e)', () => {
     expect(authenticated.role).toBe('ADMIN');
 
     await expect(
-      sessions.authenticate(session.token, 'CUSTOMER'),
+      sessions.authenticate(token, 'CUSTOMER'),
     ).rejects.toThrow('Invalid or expired session');
 
     await prisma.user.delete({
@@ -316,5 +322,165 @@ describe('Identity authentication (e2e)', () => {
       try { if (userId) await prisma.user.delete({ where: { id: userId } }); }
       finally { vi.unstubAllEnvs(); }
     }
+  });
+  it('refuses caller-supplied alternate destination for existing accounts', async () => {
+    const phone = nextTestPhone();
+    const email = `registered-${Date.now()}@example.invalid`;
+    await prisma.user.create({ data: { phone, email, role: 'CUSTOMER' } });
+    const attackerEmail = `attacker-${Date.now()}@example.invalid`;
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone, email: attackerEmail }).expect(403);
+    expect(otpDelivery.getCode(attackerEmail)).toBeUndefined();
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone, email }).expect(201);
+    const code = otpDelivery.getCode(email);
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({ phone, code, email: attackerEmail }).expect(403);
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({ phone, code, email }).expect(201);
+    expect((await prisma.user.findUniqueOrThrow({ where: { phone } })).email).toBe(email);
+  });
+
+  it('binds new registration email to the OTP destination', async () => {
+    const phone = nextTestPhone();
+    const email = `new-${Date.now()}@example.invalid`;
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone, email }).expect(201);
+    const code = otpDelivery.getCode(email);
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({ phone, code, email: 'different@example.invalid' }).expect(401);
+    expect(await prisma.user.findUnique({ where: { phone } })).toBeNull();
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({ phone, code, email }).expect(201);
+    expect((await prisma.user.findUniqueOrThrow({ where: { phone } })).email).toBe(email);
+  });
+
+  it('does not allow admin internal sessions without successful MFA or counter reuse across sessions', async () => {
+    vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
+    const phone = nextTestPhone();
+    try {
+      const totp = app.get(TotpService);
+      const user = await prisma.user.create({ data: { phone, role: 'ADMIN', mfaEnabled: true, mfaSecret: totp.encryptSecret(testTotpSecret) } });
+      await expect(sessions.createInternalSession(user.id)).rejects.toThrow('Invalid session type for role');
+      await expect(sessions.createCustomerSession(user.id)).rejects.toThrow('Invalid session type for role');
+      const preA = await sessions.createPreMfaSession(user.id);
+      const preB = await sessions.createPreMfaSession(user.id);
+      const code = fixtureTotpCode(Math.floor(Date.now() / 30000));
+      const results = await Promise.all([preA, preB].map(pre => request(app.getHttpServer()).post('/api/v1/auth/mfa/verify').set('Authorization', `Bearer ${pre.token}`).send({ code })));
+      expect(results.map(r => r.status).sort((a, b) => a - b)).toEqual([201, 401]);
+      expect(await prisma.authSession.count({ where: { userId: user.id, type: 'INTERNAL', mfaVerifiedAt: { not: null } } })).toBe(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('fails closed without sending OTP when database lookup fails', async () => {
+    const phone = nextTestPhone();
+    const spy = vi.spyOn(prisma.user, 'findUnique').mockRejectedValueOnce(new Error('synthetic outage'));
+    try {
+      await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(503);
+      expect(otpDelivery.getCode(phone)).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+
+  it('fails closed on session authentication and revocation when database is unavailable', async () => {
+    const phone = nextTestPhone();
+    const user = await prisma.user.create({ data: { phone } });
+    const session = await sessions.createCustomerSession(user.id);
+    const find = vi.spyOn(prisma.authSession, 'findUnique').mockRejectedValueOnce(new Error('synthetic outage'));
+    try { await request(app.getHttpServer()).get('/api/v1/me').set('Authorization', `Bearer ${session.token}`).expect(503); }
+    finally { find.mockRestore(); }
+    const update = vi.spyOn(prisma.authSession, 'updateMany').mockRejectedValueOnce(new Error('synthetic outage'));
+    try { await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Authorization', `Bearer ${session.token}`).expect(503); }
+    finally { update.mockRestore(); }
+    await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Authorization', `Bearer ${session.token}`).expect(201);
+    await request(app.getHttpServer()).get('/api/v1/me').set('Authorization', `Bearer ${session.token}`).expect(401);
+  });
+
+  it('does not leave a usable challenge after OTP delivery fails', async () => {
+    const phone = nextTestPhone();
+    const spy = vi.spyOn(otpDelivery, 'sendOtp').mockRejectedValueOnce(new Error('synthetic provider failure'));
+    try { await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(503); }
+    finally { spy.mockRestore(); }
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(201);
+    const code = otpDelivery.getCode(phone);
+    await request(app.getHttpServer()).post('/api/v1/auth/otp/verify').send({ phone, code }).expect(201);
+  });
+  it('refuses OTP creation without the required hashing secret', async () => {
+    const previous = process.env.SHAFAQ_OTP_HASH_SECRET;
+    delete process.env.SHAFAQ_OTP_HASH_SECRET;
+    try {
+      const phone = nextTestPhone();
+      await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(503);
+      expect(otpDelivery.getCode(phone)).toBeUndefined();
+    } finally { process.env.SHAFAQ_OTP_HASH_SECRET = previous; }
+  });
+
+  it('blocks MFA promotion after five incorrect codes', async () => {
+    vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
+    try {
+      const user = await prisma.user.create({ data: { phone: nextTestPhone(), role: 'ADMIN', mfaEnabled: true, mfaSecret: app.get(TotpService).encryptSecret(testTotpSecret) } });
+      const pre = await sessions.createPreMfaSession(user.id);
+      const nearbyCodes = new Set([-2,-1,0,1,2].map(delta => fixtureTotpCode(Math.floor(Date.now() / 30000) + delta)));
+      const invalid = ['000000','000001','000002','000003','000004','000005'].find(c => !nearbyCodes.has(c));
+      for (let i=0;i<5;i++) await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify').set('Authorization', `Bearer ${pre.token}`).send({ code: invalid }).expect(401);
+      await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify').set('Authorization', `Bearer ${pre.token}`).send({ code: fixtureTotpCode(Math.floor(Date.now() / 30000)) }).expect(401);
+      expect(await prisma.authSession.count({ where: { userId: user.id, type: 'INTERNAL' } })).toBe(0);
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it('enforces phone limit across concurrent service instances and process restart', async () => {
+    const a = new AuthRateLimitService(prisma);
+    const b = new AuthRateLimitService(prisma);
+    const phone = nextTestPhone();
+    const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(phone, `192.0.2.${i+1}`, `device-${i}`)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(3);
+    for (const rejection of results.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+    const restarted = new AuthRateLimitService(prisma);
+    await expect(restarted.consumeOtpRequest(phone, '198.51.100.1', 'new-device')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('enforces IP and device limits independently across service instances', async () => {
+    const a = new AuthRateLimitService(prisma);
+    const b = new AuthRateLimitService(prisma);
+    const ip = '192.0.2.111';
+    const ipResults = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(nextTestPhone(), i % 2 ? `::ffff:${ip}` : ip, `unique-${i}`)));
+    expect(ipResults.filter(result => result.status === 'fulfilled')).toHaveLength(10);
+    for (const rejection of ipResults.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+    const device = 'shared-test-device';
+    const deviceResults = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(nextTestPhone(), `198.51.100.${i+1}`, device)));
+    expect(deviceResults.filter(result => result.status === 'fulfilled')).toHaveLength(5);
+    for (const rejection of deviceResults.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+  });
+
+  it('opens a new window for the exact expired test bucket without any reset', async () => {
+    const service = new AuthRateLimitService(prisma);
+    const phone = nextTestPhone();
+    const secret = process.env.SHAFAQ_OTP_HASH_SECRET!;
+    const key = createHmac('sha256', secret).update(`otp-rate-limit:v1:phone:${phone}`).digest('hex');
+    for (let i=0;i<3;i++) await service.consumeOtpRequest(phone, `192.0.2.${i+1}`);
+    await expect(service.consumeOtpRequest(phone, '192.0.2.4')).rejects.toMatchObject({ status: 429 });
+    // Expire only this test's known synthetic HMAC bucket (not a general DB reset).
+    await prisma.otpRateLimitBucket.update({ where: { key }, data: { resetAt: new Date(0) } });
+    await service.consumeOtpRequest(phone, '192.0.2.5');
+    expect(await prisma.otpRateLimitBucket.findUniqueOrThrow({ where: { key } })).toMatchObject({ count: 1 });
+  });
+
+  it('does not deliver an OTP on rate-limit database failure', async () => {
+    const phone = nextTestPhone();
+    const spy = vi.spyOn(prisma,'$transaction').mockRejectedValueOnce(new Error('synthetic outage'));
+    try {
+      await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(503);
+      expect(otpDelivery.getCode(phone)).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+  it('does not bypass the phone ceiling by omitting the leading plus or changing device', async () => {
+    const phone = nextTestPhone();
+    const call = (number: string, device: string) => request(app.getHttpServer()).post('/api/v1/auth/otp/request').set('x-device-id', device).send({ phone: number });
+    await call(phone, 'device-1').expect(201);
+    await call(phone.slice(1), 'device-2').expect(409);
+    await call(phone, 'device-3').expect(409);
+    await call(phone.slice(1), 'device-4').expect(429);
+  });
+
+  it('rolls back other scope counters when any scope denies a request', async () => {
+    const mainPhone = nextTestPhone();
+    const deniedIp = '192.0.2.222';
+    const secret = process.env.SHAFAQ_OTP_HASH_SECRET!;
+    const mainIpKey = createHmac('sha256', secret).update(`otp-rate-limit:v1:ip:${deniedIp}`).digest('hex');
+    const service = new AuthRateLimitService(prisma);
+    for (let i=0;i<3;i++) await service.consumeOtpRequest(mainPhone, `192.0.2.${i+1}`);
+    await expect(service.consumeOtpRequest(mainPhone, deniedIp)).rejects.toMatchObject({ status: 429 });
+    expect(await prisma.otpRateLimitBucket.findUnique({ where: { key: mainIpKey } })).toBeNull();
   });
 });

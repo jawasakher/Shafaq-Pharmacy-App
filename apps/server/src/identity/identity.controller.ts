@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  ServiceUnavailableException,
   Headers,
   Post,
   Req,
@@ -14,6 +15,7 @@ import { AuthRateLimitService } from './auth-rate-limit.service.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { IdentityGuard } from './identity.guard.js';
 import { MfaIdentityGuard } from './mfa-identity.guard.js';
+import { PhoneNormalizerService } from './phone-normalizer.service.js';
 import { OtpService } from './otp.service.js';
 import { TotpService } from './totp.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -22,6 +24,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 export class IdentityController {
   constructor(
     private readonly otp: OtpService,
+    private readonly phones: PhoneNormalizerService,
     private readonly totp: TotpService,
     private readonly rateLimit: AuthRateLimitService,
     private readonly sessions: AuthSessionService,
@@ -30,65 +33,99 @@ export class IdentityController {
 
   @Post('auth/otp/request')
   async requestOtp(
-    @Body() body: { phone: string; email?: string; username?: string; purpose?: string },
-    @Req() request: { ip?: string; headers: Record<string, string | string[] | undefined> },
+    @Body()
+    body: {
+      phone: string;
+      email?: string;
+      username?: string;
+      purpose?: string;
+    },
+    @Req()
+    request: {
+      ip?: string;
+      headers: Record<string, string | string[] | undefined>;
+    },
   ) {
     const deviceIdHeader = request.headers['x-device-id'];
-    const deviceId = Array.isArray(deviceIdHeader) ? deviceIdHeader[0] : deviceIdHeader;
+    const deviceId = Array.isArray(deviceIdHeader)
+      ? deviceIdHeader[0]
+      : deviceIdHeader;
 
     const purpose = body.purpose || 'CUSTOMER';
     if (purpose !== 'CUSTOMER' && purpose !== 'INTERNAL') {
       throw new ForbiddenException('Invalid purpose specified');
     }
 
-    this.rateLimit.consumeOtpRequest(body.phone, request.ip ?? '', deviceId);
+    await this.rateLimit.consumeOtpRequest(
+      this.phones.normalize(body.phone),
+      request.ip ?? '',
+      deviceId,
+    );
 
     return {
       success: true,
-      data: await this.otp.requestOtp(body.phone, purpose, body.email, body.username),
+      data: await this.otp.requestOtp(
+        body.phone,
+        purpose,
+        body.email,
+        body.username,
+      ),
     };
   }
 
   @Post('auth/otp/verify')
-  async verifyOtp(@Body() body: { phone: string; code: string; email?: string; username?: string; purpose?: string }) {
+  async verifyOtp(
+    @Body()
+    body: {
+      phone: string;
+      code: string;
+      email?: string;
+      username?: string;
+      purpose?: string;
+    },
+  ) {
     const purpose = body.purpose || 'CUSTOMER';
     if (purpose !== 'CUSTOMER' && purpose !== 'INTERNAL') {
       throw new ForbiddenException('Invalid purpose specified');
     }
 
-    const phone = await this.otp.verifyOtp(body.phone, body.code, purpose);
-
-    let user: { id: string; phone: string; name: string | null; role: string };
-
+    const credential = await this.otp.verifyOtp(
+      body.phone,
+      body.code,
+      purpose,
+      body.email,
+    );
+    let user;
     try {
-      user = await this.prisma.user.upsert({
-        where: { phone },
-        update: {
-          ...(body.username ? { name: body.username } : {}),
-          ...(body.email ? { email: body.email } : {}),
-        },
-        create: {
-          phone,
-          name: body.username,
-          email: body.email,
-          role: 'CUSTOMER',
-        },
-      });
+      // Do not change any existing account using unverified request fields.
+      user = credential.existing
+        ? await this.prisma.user.findUniqueOrThrow({
+            where: { phone: credential.phone },
+          })
+        : await this.prisma.user.create({
+            data: {
+              phone: credential.phone,
+              email: credential.email,
+              name: body.username,
+              role: 'CUSTOMER',
+            },
+          });
     } catch {
-      // In-memory dev fallback user if DB connection is unavailable
-      user = {
-        id: `dev-user-${phone.replace(/\+/g, '')}`,
-        phone,
-        name: body.username || 'مستخدم شفق',
-        role: purpose === 'INTERNAL' ? 'PHARMACIST' : 'CUSTOMER',
-      };
+      throw new ServiceUnavailableException('Account service unavailable');
+    }
+    if ((user.email?.trim().toLowerCase() || undefined) !== credential.email)
+      throw new ForbiddenException('OTP destination mismatch');
+    if (purpose === 'CUSTOMER' && user.role !== 'CUSTOMER') {
+      throw new ForbiddenException('Internal authentication is required');
     }
 
     let session;
 
     if (purpose === 'INTERNAL') {
       if (user.role === 'CUSTOMER') {
-        throw new ForbiddenException('Insufficient permissions for internal access');
+        throw new ForbiddenException(
+          'Insufficient permissions for internal access',
+        );
       }
 
       try {
@@ -97,12 +134,15 @@ export class IdentityController {
             where: {
               userId: user.id,
               status: 'ACTIVE',
+              role: user.role,
               pharmacy: { approvalStatus: 'APPROVED' },
             },
           });
 
           if (!activeMembership) {
-            throw new ForbiddenException('No active membership in an approved pharmacy');
+            throw new ForbiddenException(
+              'No active membership in an approved pharmacy',
+            );
           }
         } else if (user.role === 'DRIVER') {
           const driver = await this.prisma.driver.findUnique({
@@ -115,11 +155,11 @@ export class IdentityController {
         }
       } catch (dbErr) {
         if (dbErr instanceof ForbiddenException) throw dbErr;
-        // Ignore DB connection errors in dev mode for testing internal access
+        throw new ServiceUnavailableException('Account service unavailable');
       }
 
       if (user.role === 'ADMIN') {
-        session = await this.sessions.createPreMfaSession(user.id, user.phone, user.name || undefined);
+        session = await this.sessions.createPreMfaSession(user.id);
         return {
           success: true,
           data: {
@@ -131,14 +171,14 @@ export class IdentityController {
             },
             session,
             requiresMfa: true,
-            setupRequired: true,
+            setupRequired: !user.mfaEnabled || !user.mfaSecret,
           },
         };
       }
 
-      session = await this.sessions.createInternalSession(user.id, user.phone, user.name || undefined, user.role);
+      session = await this.sessions.createInternalSession(user.id);
     } else {
-      session = await this.sessions.createCustomerSession(user.id, user.phone, user.name || undefined);
+      session = await this.sessions.createCustomerSession(user.id);
     }
 
     return {
@@ -174,13 +214,12 @@ export class IdentityController {
     const plainSecret = this.totp.generateSecret();
     const encryptedSecret = this.totp.encryptSecret(plainSecret);
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        mfaSecret: encryptedSecret,
-        mfaEnabled: false,
-      },
+    const updated = await this.prisma.user.updateMany({
+      where: { id: user.id, role: 'ADMIN', mfaEnabled: false },
+      data: { mfaSecret: encryptedSecret, mfaLastCounter: null },
     });
+    if (updated.count !== 1)
+      throw new ForbiddenException('MFA is already enabled');
 
     const otpauthUri = this.totp.getTotpUri(plainSecret, user.phone);
 
@@ -204,7 +243,7 @@ export class IdentityController {
       where: { id: request.user.id },
     });
 
-    if (user.mfaEnabled) {
+    if (user.role !== 'ADMIN' || user.mfaEnabled) {
       throw new ForbiddenException('MFA is already enabled on this account');
     }
 
@@ -213,26 +252,21 @@ export class IdentityController {
     }
 
     const plainSecret = this.totp.decryptSecret(user.mfaSecret);
-    const isValid = this.totp.verifyTotp(plainSecret, body.code);
-
-    if (!isValid) {
-      throw new UnauthorizedException('Invalid MFA code');
-    }
-
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { mfaEnabled: true },
-    });
-
+    const counter = this.totp.verifiedCounter(plainSecret, body.code);
     const token = authorization?.startsWith('Bearer ')
       ? authorization.slice('Bearer '.length).trim()
       : '';
-
-    if (token) {
-      await this.sessions.revoke(token);
+    if (counter === null) {
+      await this.sessions.recordMfaFailure(token);
+      throw new UnauthorizedException('Invalid MFA code');
     }
-
-    const session = await this.sessions.createInternalSession(user.id);
+    const session = await this.sessions.promotePreMfa(
+      token,
+      user.id,
+      user.mfaSecret,
+      counter,
+      true,
+    );
 
     return {
       success: true,
@@ -259,26 +293,28 @@ export class IdentityController {
       where: { id: request.user.id },
     });
 
-    if (!user.mfaSecret || !user.mfaEnabled) {
-      throw new UnauthorizedException('MFA is not configured or enabled for this account');
+    if (user.role !== 'ADMIN' || !user.mfaSecret || !user.mfaEnabled) {
+      throw new UnauthorizedException(
+        'MFA is not configured or enabled for this account',
+      );
     }
 
     const plainSecret = this.totp.decryptSecret(user.mfaSecret);
-    const isValid = this.totp.verifyTotp(plainSecret, body.code);
-
-    if (!isValid) {
-      throw new UnauthorizedException('Invalid MFA code');
-    }
-
+    const counter = this.totp.verifiedCounter(plainSecret, body.code);
     const token = authorization?.startsWith('Bearer ')
       ? authorization.slice('Bearer '.length).trim()
       : '';
-
-    if (token) {
-      await this.sessions.revoke(token);
+    if (counter === null) {
+      await this.sessions.recordMfaFailure(token);
+      throw new UnauthorizedException('Invalid MFA code');
     }
-
-    const session = await this.sessions.createInternalSession(user.id);
+    const session = await this.sessions.promotePreMfa(
+      token,
+      user.id,
+      user.mfaSecret,
+      counter,
+      false,
+    );
 
     return {
       success: true,
@@ -315,7 +351,10 @@ export class IdentityController {
 
   @UseGuards(IdentityGuard)
   @Post('auth/logout')
-  async logout(@Req() request: { user: { id: string } }, @Headers('authorization') authorization?: string) {
+  async logout(
+    @Req() request: { user: { id: string } },
+    @Headers('authorization') authorization?: string,
+  ) {
     const token = authorization?.startsWith('Bearer ')
       ? authorization.slice('Bearer '.length).trim()
       : '';
@@ -324,7 +363,7 @@ export class IdentityController {
       await this.sessions.revoke(token);
       try {
         await this.prisma.deviceToken.deleteMany({
-          where: { userId: request.user.id }
+          where: { userId: request.user.id },
         });
       } catch {
         // Safe to ignore if no tokens
