@@ -145,6 +145,7 @@ describe('Prescription API (e2e)', () => {
     async function createPrescriptionFixture() {
         const customer = await authenticateCustomer();
         const owner = await createUser('OWNER');
+        const pharmacist = await createUser('PHARMACIST');
 
         const pharmacy =
             await prisma.pharmacy.create({
@@ -157,11 +158,10 @@ describe('Prescription API (e2e)', () => {
                     approvalStatus: 'APPROVED',
                     operationalStatus: 'OPEN',
                     members: {
-                        create: {
-                            userId: owner.id,
-                            role: 'OWNER',
-                            status: 'ACTIVE',
-                        },
+                        create: [
+                            { userId: owner.id, role: 'OWNER', status: 'ACTIVE' },
+                            { userId: pharmacist.id, role: 'PHARMACIST', status: 'ACTIVE' },
+                        ],
                     },
                 },
             });
@@ -199,7 +199,10 @@ describe('Prescription API (e2e)', () => {
         return {
             customer,
             owner,
+            pharmacist,
+            pharmacy,
             order,
+            pharmacistToken: await createInternalToken(pharmacist.id),
             ownerToken: await createInternalToken(owner.id),
         };
     }
@@ -270,25 +273,31 @@ describe('Prescription API (e2e)', () => {
             app.getHttpServer(),
         )
             .get(signedPath)
+            .set('Authorization', 'Bearer ' + fixture.customer.token)
             .expect(200);
 
         expect(fileResponse.headers['content-type']).toMatch(/^image\/png/);
+        expect(fileResponse.headers['cache-control']).toBe('private, no-store');
+        await request(app.getHttpServer()).get(signedPath).expect(401);
+        await request(app.getHttpServer()).get(signedPath).set('Authorization', 'Bearer ' + fixture.pharmacistToken).expect(403);
         expect(fileResponse.body).toEqual(Buffer.from(png));
 
         // The responsible pharmacy may retrieve the private prescription.
         const pharmacyResponse = await request(app.getHttpServer())
             .get('/api/v1/orders/' + fixture.order.id + '/prescription')
-            .set('Authorization', 'Bearer ' + fixture.ownerToken)
+            .set('Authorization', 'Bearer ' + fixture.pharmacistToken)
             .expect(200);
+        await request(app.getHttpServer()).get('/api/v1/orders/' + fixture.order.id + '/prescription')
+            .set('Authorization', 'Bearer ' + fixture.ownerToken).expect(403);
         expect(pharmacyResponse.body.downloadUrl).toMatch(/prescriptions\/file\?token=/);
 
         const url = new URL(getResponse.body.downloadUrl);
         const token = url.searchParams.get('token')!;
         const tampered = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
-        await request(app.getHttpServer()).get(url.pathname).query({ token: tampered }).expect(400);
+        await request(app.getHttpServer()).get(url.pathname).query({ token: tampered }).set('Authorization', 'Bearer ' + fixture.customer.token).expect(400);
         const storage = app.get<PrivateStoragePort>(PRIVATE_STORAGE);
-        const expired = storage.createSignedToken(prescription!.versions[0].storageKey, Date.now() - 1000);
-        await request(app.getHttpServer()).get(url.pathname).query({ token: expired }).expect(400);
+        const expired = storage.createSignedToken(prescription!.versions[0].storageKey, fixture.customer.userId, Date.now() - 1000);
+        await request(app.getHttpServer()).get(url.pathname).query({ token: expired }).set('Authorization', 'Bearer ' + fixture.customer.token).expect(400);
     });
 
     it('allows only the responsible pharmacy member to review and supports reupload', async () => {
@@ -322,10 +331,11 @@ describe('Prescription API (e2e)', () => {
                 )
                 .set(
                     'Authorization',
-                    'Bearer ' + fixture.ownerToken,
+                    'Bearer ' + fixture.pharmacistToken,
                 )
                 .send({
                     decision: 'REUPLOAD',
+                    version: 1,
                     rejectionReason: 'Image is not clear',
                 })
                 .expect(201);
@@ -374,9 +384,9 @@ describe('Prescription API (e2e)', () => {
                 )
                 .set(
                     'Authorization',
-                    'Bearer ' + fixture.ownerToken,
+                    'Bearer ' + fixture.pharmacistToken,
                 )
-                .send({ decision: 'ACCEPT' })
+                .send({ decision: 'ACCEPT', version: 2 })
                 .expect(201);
 
         expect(accepted.body.status).toBe('ACCEPTED');
@@ -439,8 +449,66 @@ describe('Prescription API (e2e)', () => {
                 'Authorization',
                 'Bearer ' + outsiderToken,
             )
-            .send({ decision: 'ACCEPT' })
-            .expect(400);
+            .send({ decision: 'ACCEPT', version: 1 })
+            .expect(403);
+    });
+
+    it('preserves the latest private version after restart and revokes older links after reupload', async () => {
+        const f = await createPrescriptionFixture();
+        const authorization = 'Bearer ' + f.customer.token, staff = 'Bearer ' + f.pharmacistToken;
+        const upload = await request(app.getHttpServer()).post(`/api/v1/orders/${f.order.id}/prescription`)
+            .set('Authorization', authorization).attach('file', png, { filename: 'initial.png', contentType: 'image/png' }).expect(201);
+        const path = `/api/v1/orders/${f.order.id}/prescription`;
+        const before = await request(app.getHttpServer()).get(path).set('Authorization', authorization).expect(200);
+        const old = new URL(before.body.downloadUrl);
+        const review = `/api/v1/prescriptions/${upload.body.id}/review`;
+        await request(app.getHttpServer()).post(review).set('Authorization', staff)
+            .send({ decision: 'REUPLOAD', version: 1, rejectionReason: 'Unclear synthetic image' }).expect(201);
+        const reupload = `/api/v1/prescriptions/${upload.body.id}/reupload`;
+        const attempts = await Promise.all([1, 2].map(() => request(app.getHttpServer()).post(reupload).set('Authorization', authorization)
+            .attach('file', png, { filename: 'replacement.png', contentType: 'image/png' })));
+        expect(attempts.map(r => r.status).sort()).toEqual([201, 409]);
+        await request(app.getHttpServer()).get(old.pathname + old.search).set('Authorization', authorization).expect(404);
+        await request(app.getHttpServer()).post(review).set('Authorization', staff)
+            .send({ decision: 'ACCEPT', version: 1 }).expect(409);
+        const restarted = await Test.createTestingModule({ imports: [AppModule] })
+            .overrideProvider(OTP_DELIVERY).useClass(TestOtpDeliveryService).compile();
+        const secondApp = restarted.createNestApplication();
+        await secondApp.init();
+        try {
+            const fresh = await request(secondApp.getHttpServer()).get(path).set('Authorization', authorization).expect(200);
+            expect(fresh.body.latestVersion.version).toBe(2);
+            const current = new URL(fresh.body.downloadUrl);
+            const downloaded = await request(secondApp.getHttpServer()).get(current.pathname + current.search)
+                .set('Authorization', authorization).expect(200);
+            expect(downloaded.body).toEqual(png);
+            const staffLink = await request(secondApp.getHttpServer()).get(path).set('Authorization', staff).expect(200);
+            const staffUrl = new URL(staffLink.body.downloadUrl);
+            await prisma.pharmacyMember.updateMany({ where: { userId: f.pharmacist.id, pharmacyId: f.pharmacy.id }, data: { status: 'INACTIVE' } });
+            const denied = await request(secondApp.getHttpServer()).get(staffUrl.pathname + staffUrl.search).set('Authorization', staff);
+            expect([401, 403]).toContain(denied.status);
+        } finally {
+            await secondApp.close();
+        }
+    });
+
+    it('serializes competing initial uploads and review decisions; only one becomes authoritative', async () => {
+        const f = await createPrescriptionFixture();
+        const authorization = 'Bearer ' + f.customer.token;
+        const path = `/api/v1/orders/${f.order.id}/prescription`;
+        const uploads = await Promise.all([1, 2].map(() => request(app.getHttpServer()).post(path).set('Authorization', authorization)
+            .attach('file', png, { filename: 'synthetic.png', contentType: 'image/png' })));
+        expect(uploads.map(r => r.status).sort()).toEqual([201, 201]);
+        expect(uploads[0].body.id).toBe(uploads[1].body.id);
+        const prescriptionId = uploads[0].body.id;
+        await request(app.getHttpServer()).post(path).set('Authorization', authorization).attach('file', Buffer.concat([png, Buffer.from([0])]), { filename: 'different.png', contentType: 'image/png' }).expect(409);
+        const review = `/api/v1/prescriptions/${prescriptionId}/review`;
+        const decisions = await Promise.all(['ACCEPT', 'REUPLOAD'].map(decision => request(app.getHttpServer()).post(review)
+            .set('Authorization', 'Bearer ' + f.pharmacistToken).send({ decision, version: 1, rejectionReason: 'Synthetic reason' })));
+        expect(decisions.map(r => r.status).sort()).toEqual([201, 409]);
+        const saved = await prisma.prescription.findUnique({ where: { id: prescriptionId }, include: { versions: true } });
+        expect(saved?.status).toBe(saved?.versions[0].status);
+        expect(saved?.versions).toHaveLength(1);
     });
 
     it('does not allow another customer to read the prescription', async () => {

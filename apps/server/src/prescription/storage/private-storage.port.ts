@@ -14,9 +14,10 @@ export interface PrivateStoragePort {
     }): Promise<StoredPrivateFile>;
     read(storageKey: string): Promise<Buffer>;
     delete(storageKey: string): Promise<void>;
-    createSignedToken(storageKey: string, expiresAt: number): string;
+    createSignedToken(storageKey: string, actorUserId: string, expiresAt: number): string;
     verifySignedToken(token: string): {
         storageKey: string;
+        actorUserId: string;
         expiresAt: number;
     };
 }

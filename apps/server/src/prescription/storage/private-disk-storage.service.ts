@@ -14,13 +14,17 @@ import type {
 
 @Injectable()
 export class PrivateDiskStorageService implements PrivateStoragePort {
-    private readonly root = resolve(
-        process.env.SHAFAQ_PRIVATE_STORAGE_PATH ?? './storage/private',
-    );
+    private get root() {
+        const configured = process.env.SHAFAQ_PRIVATE_STORAGE_PATH;
+        if (process.env.NODE_ENV === 'production' && (!configured || !isAbsolute(configured))) {
+            throw new InternalServerErrorException('Private prescription storage requires a configured absolute path');
+        }
+        return resolve(configured ?? './storage/private');
+    }
 
     private getSecret() {
         const secret = process.env.SHAFAQ_STORAGE_SIGNING_SECRET;
-        if (!secret) {
+        if (!secret || secret.length < 32) {
             throw new InternalServerErrorException(
                 'Private storage signing secret is not configured',
             );
@@ -37,11 +41,12 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
         if (!['.jpg', '.png', '.webp'].includes(extension)) {
             throw new BadRequestException('Invalid private storage file extension');
         }
+        this.getSecret(); // Never create a prescription that cannot be read safely.
         const storageKey = randomUUID() + extension;
         const absolutePath = this.resolveSafe(storageKey);
 
-        await mkdir(dirname(absolutePath), { recursive: true });
-        await writeFile(absolutePath, input.bytes, { flag: 'wx' });
+        await mkdir(dirname(absolutePath), { recursive: true, mode: 0o700 });
+        await writeFile(absolutePath, input.bytes, { flag: 'wx', mode: 0o600 });
 
         return {
             storageKey,
@@ -63,9 +68,9 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
         }
     }
 
-    createSignedToken(storageKey: string, expiresAt: number) {
+    createSignedToken(storageKey: string, actorUserId: string, expiresAt: number) {
         const payload = Buffer.from(
-            JSON.stringify({ storageKey, expiresAt }),
+            JSON.stringify({ storageKey, actorUserId, expiresAt }),
         ).toString('base64url');
         const signature = createHmac(
             'sha256',
@@ -78,8 +83,8 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
     }
 
     verifySignedToken(token: string) {
-        const [payload, signature] = token.split('.');
-        if (!payload || !signature) {
+        const [payload, signature, extra] = token.split('.');
+        if (!payload || !signature || extra !== undefined) {
             throw new BadRequestException('Invalid signed file URL');
         }
 
@@ -102,6 +107,7 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
 
         let parsed: {
             storageKey?: unknown;
+            actorUserId?: unknown;
             expiresAt?: unknown;
         };
 
@@ -115,6 +121,8 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
 
         if (
             typeof parsed.storageKey !== 'string' ||
+            typeof parsed.actorUserId !== 'string' ||
+            !parsed.actorUserId ||
             typeof parsed.expiresAt !== 'number' ||
             !Number.isSafeInteger(parsed.expiresAt) ||
             parsed.expiresAt <= Date.now()
@@ -126,12 +134,13 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
 
         return {
             storageKey: parsed.storageKey,
+            actorUserId: parsed.actorUserId,
             expiresAt: parsed.expiresAt,
         };
     }
 
     private resolveSafe(storageKey: string) {
-        if (!storageKey || isAbsolute(storageKey)) {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/i.test(storageKey)) {
             throw new BadRequestException('Invalid private storage key');
         }
 

@@ -3,6 +3,7 @@ import {
     Body,
     Controller,
     Get,
+    Header,
     Param,
     Post,
     Req,
@@ -79,6 +80,7 @@ export class PrescriptionController {
     }
 
     @Get('orders/:orderId/prescription')
+    @Header('Cache-Control', 'private, no-store')
     @UseGuards(IdentityGuard)
     async getForOrder(
         @Req() request: AuthenticatedRequest,
@@ -97,7 +99,7 @@ export class PrescriptionController {
 
     @Post('prescriptions/:prescriptionId/review')
     @UseGuards(InternalIdentityGuard, RolesGuard)
-    @Roles('OWNER', 'PHARMACIST')
+    @Roles('PHARMACIST')
     async review(
         @Req() request: AuthenticatedRequest,
         @Param('prescriptionId') prescriptionId: string,
@@ -128,7 +130,11 @@ export class PrescriptionController {
     }
 
     @Get('prescriptions/file')
-    async getFile(@Req() request: Request) {
+    @UseGuards(IdentityGuard)
+    @Header('Cache-Control', 'private, no-store')
+    @Header('X-Content-Type-Options', 'nosniff')
+    @Header('Referrer-Policy', 'no-referrer')
+    async getFile(@Req() request: AuthenticatedRequest) {
         const token = request.query.token;
 
         if (typeof token !== 'string') {
@@ -138,7 +144,7 @@ export class PrescriptionController {
         }
 
         const file =
-            await this.prescriptionService.getSignedFile(token);
+            await this.prescriptionService.getSignedFile(token, request.user.id, request.user.role);
 
         const type = file.storageKey.endsWith('.jpg')
             ? 'image/jpeg'

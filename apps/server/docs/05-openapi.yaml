@@ -461,48 +461,136 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
-  /prescriptions:
+  /orders/{orderId}/prescription:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
     post:
       tags: [Prescriptions]
-      summary: Create a prescription upload
-      description: |
-        Prescription content is private. The API must return only access
-        information authorized for the current customer or assigned pharmacist.
+      summary: Attach the initial private prescription to an owned order
+      description: An exact byte-for-byte retry returns the original version; a different image conflicts.
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [orderId, file]
+              required: [file]
               properties:
-                orderId:
-                  type: string
-                  format: uuid
                 file:
                   type: string
                   format: binary
       responses:
         '201':
-          description: Prescription created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /orders/{orderId}/prescriptions:
-    parameters:
-      - $ref: '#/components/parameters/OrderId'
+          description: Prescription metadata and latest version
+        '409':
+          $ref: '#/components/responses/Conflict'
     get:
       tags: [Prescriptions]
-      summary: List prescriptions for an order
+      summary: View own or assigned prescription metadata
+      description: Customer or responsible pharmacist only. Download URL requires bearer authentication and a current actor-bound signed token.
       responses:
         '200':
-          description: Authorized prescription metadata
+          description: Private metadata with temporary download URL
+        '403':
+          description: Access denied
+        '404':
+          description: No prescription
+
+  /prescriptions/{prescriptionId}/review:
+    post:
+      tags: [Prescriptions]
+      summary: Responsible pharmacist reviews the explicitly displayed version
+      parameters:
+        - name: prescriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, version]
+              properties:
+                decision:
+                  type: string
+                  enum: [ACCEPT, REUPLOAD]
+                version:
+                  type: integer
+                  minimum: 1
+                rejectionReason:
+                  type: string
+                  description: Required for REUPLOAD
+                reviewNotes:
+                  type: string
+      responses:
+        '201':
+          description: Review recorded for the exact current version
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /prescriptions/{prescriptionId}/reupload:
+    post:
+      tags: [Prescriptions]
+      summary: Customer uploads a replacement after a reupload request
+      parameters:
+        - name: prescriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: New private version
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /prescriptions/file:
+    get:
+      tags: [Prescriptions]
+      summary: Read the latest private image with bearer authentication and an actor-bound temporary token
+      description: Current customer ownership or active pharmacist assignment is rechecked. Superseded links are denied and responses are not cacheable.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Image bytes
           content:
-            application/json:
+            image/jpeg:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Superseded or unavailable file
 
   /payments:
     post:
