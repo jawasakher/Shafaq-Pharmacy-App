@@ -9,6 +9,7 @@ import { OrderStatus, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
 import { PrismaService } from '../prisma/prisma.service.js';
+import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { DeliveryPricingService } from './delivery-pricing.service.js';
 import { PharmacyQuoteDto } from './dto/pharmacy-quote.dto.js';
@@ -161,7 +162,7 @@ export class OrdersService {
     async advancePreparation(orderId: string, actorUserId: string, to: 'PHARMACY_PREPARING' | 'READY_FOR_PICKUP', requestId?: string) {
         // Provider proof and fee settlement semantics are not approved. Only the
         // guarded isolated test mode may exercise synthetic paid fixtures.
-        if (process.env.NODE_ENV !== 'test') throw new ServiceUnavailableException({ code: 'PAYMENT_SETTLEMENT_UNVERIFIED', message: 'Payment settlement policy is unavailable' });
+        requireVerifiedSettlement();
         return this.prisma.$transaction(async tx => {
             await this.lockOrder(tx, orderId);
             const order = await tx.order.findUnique({

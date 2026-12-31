@@ -78,6 +78,7 @@ export default function HomeScreen() {
               <Pressable
                   onPress={() => {
                     if (draft.isRestoring) return;
+                    if (draft.restoreFailed) { router.push('/(tabs)/orders'); return; }
                     if (draft.medicines.length && draft.pharmacy && draft.location) router.push({pathname:'/order-review', params:{pharmacyId:draft.pharmacy.id}});
                     else router.push('/medicine-request');
                   }}
@@ -94,7 +95,7 @@ export default function HomeScreen() {
 
                 <View style={styles.buttonContent}>
                   <ThemedText style={styles.primaryButtonTitle}>
-                    {draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
+                    {draft.restoreFailed ? 'راجعي طلباتك قبل إنشاء طلب جديد' : draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
                   </ThemedText>
 
                   <ThemedText style={styles.primaryButtonText}>

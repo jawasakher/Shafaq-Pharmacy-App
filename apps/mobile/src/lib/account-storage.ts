@@ -15,7 +15,10 @@ export async function readAccountRecord<T>(area: 'address' | 'draft' | 'privacy'
   const key = keyFor(user.id, area);
   const raw = Platform.OS === 'web' ? webRecords.get(key) : await SecureStore.getItemAsync(key);
   if (!raw || (await getCurrentUser())?.id !== user.id) return null;
-  try { return JSON.parse(raw) as T; } catch { return null; }
+  try { return JSON.parse(raw) as T; } catch {
+    if (area === 'draft') throw new Error('Stored draft is invalid; reconcile orders before creating another');
+    return null;
+  }
 }
 export async function writeAccountRecord<T>(area: 'address' | 'draft' | 'privacy', value: T | null, expectedId?: string) {
   const user = await getCurrentUser();

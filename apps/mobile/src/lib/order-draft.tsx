@@ -14,6 +14,7 @@ function useDraftState(userId: string | undefined) {
     const [prescriptionAsset, setAsset] = useState<PrescriptionAsset>();
     const [isRestoring, setRestoring] = useState(Boolean(userId));
     const [persistenceError, setPersistenceError] = useState(false);
+    const [restoreFailed,setRestoreFailed]=useState(false);
     const writes = useRef<Promise<void>>(Promise.resolve());
     const finalizing = useRef(false);
     useEffect(() => {
@@ -21,11 +22,14 @@ function useDraftState(userId: string | undefined) {
         if (!userId) return;
         void readAccountRecord<Snapshot>('draft', userId).then(saved => {
             if (!active) return;
-            if (saved && Array.isArray(saved.medicines) && typeof saved.deliveryAddress === 'string') {
+            if (saved) {
+                if (!Array.isArray(saved.medicines) || !saved.medicines.every(item=>typeof item==='string') || typeof saved.deliveryAddress !== 'string' || typeof saved.prescriptionExpected !== 'boolean' || (saved.submission && (!/^[A-Za-z0-9._:-]{1,128}$/.test(saved.submission.key) || !/^[a-f0-9]{64}$/i.test(saved.submission.payloadHash)))) {
+                    setRestoreFailed(true);setPersistenceError(true);return;
+                }
                 current.current = { ...empty(), ...saved };
                 setSnapshot(current.current);
             }
-        }).catch(() => { if (active) setPersistenceError(true); }).finally(() => { if (active) setRestoring(false); });
+        }).catch(() => { if (active) {setPersistenceError(true);setRestoreFailed(true);} }).finally(() => { if (active) setRestoring(false); });
         return () => { active = false; };
     }, [userId]);
     function persist(next: Snapshot) {
@@ -36,7 +40,7 @@ function useDraftState(userId: string | undefined) {
         return task;
     }
     function change(next: Partial<Snapshot>) {
-        if (!userId || isRestoring || finalizing.current) return;
+        if (!userId || isRestoring || restoreFailed || finalizing.current) return;
         current.current = { ...current.current, ...next };
         setSnapshot(current.current);
         void persist(current.current).catch(() => undefined);
@@ -46,7 +50,7 @@ function useDraftState(userId: string | undefined) {
     function setDeliveryAddress(value: string) { change({deliveryAddress:value}); }
     function setLocation(value: DraftLocation | undefined) { change({location:value}); }
     function setPrescriptionAsset(asset: PrescriptionAsset | undefined) {
-        if (isRestoring || finalizing.current) return;
+        if (isRestoring || restoreFailed || finalizing.current) return;
         setAsset(asset);
         // A pending prescription submission may need the image reselected but
         // its required flag cannot silently become false before reconciliation.
@@ -54,7 +58,7 @@ function useDraftState(userId: string | undefined) {
         change({prescriptionExpected:Boolean(asset)});
     }
     async function reserveSubmission(value: DraftSubmission): Promise<DraftSubmission> {
-        if (isRestoring || !userId || finalizing.current) throw new Error('لم تكتمل استعادة المسودة');
+        if (isRestoring || restoreFailed || !userId || finalizing.current) throw new Error('لم تكتمل استعادة المسودة');
         const prior = current.current.submission;
         if (prior && prior.payloadHash !== value.payloadHash) throw new Error('الطلب السابق غير مؤكد');
         const reservation = prior ?? value;
@@ -67,7 +71,7 @@ function useDraftState(userId: string | undefined) {
         return reservation;
     }
     async function resolveSubmission(expectedKey: string, clearContents: boolean) {
-        if (!userId || finalizing.current || current.current.submission?.key !== expectedKey) {
+        if (!userId || restoreFailed || finalizing.current || current.current.submission?.key !== expectedKey) {
             throw new Error('الطلب السابق تغير لا يمكن مسح المسودة');
         }
         finalizing.current = true;
@@ -80,7 +84,7 @@ function useDraftState(userId: string | undefined) {
             if (clearContents) setAsset(undefined);
         } finally { finalizing.current = false; }
     }
-    return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, persistenceError };
+    return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, restoreFailed, persistenceError };
 }
 const OrderDraftContext = createContext<ReturnType<typeof useDraftState> | null>(null);
 

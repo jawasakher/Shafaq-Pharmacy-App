@@ -18,24 +18,19 @@ type InfoType = 'data' | 'consultation' | null;
 export default function PrivacySecurityScreen() {
   const [locationEnabled, setLocationEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
-  const [savingNotifications, setSavingNotifications] = useState(false);
+  const [savingNotifications, setSavingNotifications] = useState(true);
   const [notificationMessage, setNotificationMessage] = useState('');
   const [activeInfo, setActiveInfo] = useState<InfoType>(null);
 
   useEffect(() => {
-    let active = true;
-    void readAccountRecord<PrivacyPreferences>('privacy').then(saved => {
-      if (!active) return;
-      setLocationEnabled(Boolean(saved?.location));
-      setNotificationsEnabled(Boolean(saved?.notifications) && !saved?.unsubscribePending);
-    }).catch(() => { /* no local preference */ });
-    void syncNotificationPreference().then(enabled => {
-      if (active) setNotificationsEnabled(enabled);
-    }).catch(() => {
-      if (active) setNotificationMessage('تعذر تأكيد إعداد الإشعارات من الخادم تحقق من الشبكة');
-    });
-    return () => {active = false;};
-  }, []);
+    let active=true;
+    void readAccountRecord<PrivacyPreferences>('privacy').then(async saved=>{
+      if(!active)return;
+      setLocationEnabled(Boolean(saved?.location));setNotificationsEnabled(Boolean(saved?.notifications)&&!saved?.unsubscribePending);
+      const enabled=await syncNotificationPreference();if(active)setNotificationsEnabled(enabled);
+    }).catch(()=>{if(active)setNotificationMessage('تعذر تأكيد إعداد الإشعارات من الخادم تحقق من الشبكة');}).finally(()=>{if(active)setSavingNotifications(false);});
+    return()=>{active=false;};
+  },[]);
   const handleLocationChange = async (value: boolean) => {
     try {
       const stored = await readAccountRecord<PrivacyPreferences>('privacy');

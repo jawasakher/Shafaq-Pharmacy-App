@@ -17,13 +17,13 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, submission, reserveSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, prescriptionExpected, location, resolveSubmission, persistenceError } = useOrderDraft();
+    const { medicines, pharmacy, prescriptionAsset, submission, reserveSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, restoreFailed, prescriptionExpected, location, resolveSubmission, persistenceError } = useOrderDraft();
     const latitude = location?.latitude; const longitude = location?.longitude;
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
     const inFlight = useRef(false);
     const selectedPharmacyId = pharmacyId ?? pharmacy?.id;
-    const hasDraft = Boolean(!isRestoring && pharmacy && pharmacy.id === selectedPharmacyId && medicines.length && latitude && longitude);
+    const hasDraft = Boolean(!isRestoring && !restoreFailed && pharmacy && pharmacy.id === selectedPharmacyId && medicines.length && latitude && longitude);
 
     const handleConfirmOrder = async () => {
         if (inFlight.current || !hasDraft || !address.trim()) return;
@@ -213,6 +213,7 @@ export default function OrderReviewScreen() {
                         style={styles.addressInput}
                     />
                     {!hasDraft && <ThemedText>ارجع إلى خطوات الطلب لإكمال البيانات</ThemedText>}
+                    {restoreFailed && <ThemedText>تعذر استعادة المسودة بأمان راجعي قائمة الطلبات قبل المتابعة</ThemedText>}
                     {persistenceError && <ThemedText>تعذر حفظ المسودة بشكل آمن لن يتم الإرسال قبل حفظها</ThemedText>}
                     {submission && <>
                         <Pressable onPress={() => void reconcile()} disabled={sending}><ThemedText>التحقق من إرسال الطلب السابق</ThemedText></Pressable>
