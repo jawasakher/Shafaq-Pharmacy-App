@@ -1,29 +1,89 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma, type ConsultationStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateConsultationDto } from './dto/create-consultation.dto.js';
 
 type Db = Prisma.TransactionClient;
-const metadataSelect = { id: true, status: true, pharmacyId: true, createdAt: true } as const;
-const messageStates = ['IN_PROGRESS', 'WAITING_FOR_CUSTOMER'];
+const metadataSelect = {
+  id: true,
+  status: true,
+  pharmacyId: true,
+  createdAt: true,
+  updatedAt: true,
+  pharmacy: { select: { id: true, name: true } },
+  pharmacist: { select: { id: true, name: true } },
+} as const;
+const detailsSelect = {
+  ...metadataSelect,
+  symptoms: true,
+  duration: true,
+  age: true,
+  currentMedications: true,
+  allergies: true,
+  additionalDetails: true,
+  customer: { select: { id: true, name: true } },
+} as const;
+const messageSelect = {
+  id: true,
+  content: true,
+  createdAt: true,
+  sender: { select: { id: true, name: true, role: true } },
+} as const;
+const activeStates: ConsultationStatus[] = [
+  'REQUESTED',
+  'ASSIGNED',
+  'IN_PROGRESS',
+  'WAITING_FOR_CUSTOMER',
+];
+const messageStates: ConsultationStatus[] = [
+  'IN_PROGRESS',
+  'WAITING_FOR_CUSTOMER',
+];
 
 @Injectable()
 export class ConsultationService {
   constructor(private readonly prisma: PrismaService) {}
 
   async createConsultation(customerId: string, dto: CreateConsultationDto) {
-    if (dto.pharmacyId && !await this.prisma.pharmacy.findFirst({ where: { id: dto.pharmacyId, approvalStatus: 'APPROVED' }, select: { id: true } })) {
-      throw new ForbiddenException('Consultation pharmacy is not eligible');
-    }
     try {
-      return await this.prisma.consultation.create({ data: {
-        customerId, symptoms: dto.symptoms, duration: dto.duration, age: dto.age,
-        currentMedications: dto.currentMedications, allergies: dto.allergies,
-        additionalDetails: dto.additionalDetails, pharmacyId: dto.pharmacyId, status: 'REQUESTED',
-      } });
+      return await this.atomic(async (tx) => {
+        if (
+          dto.pharmacyId &&
+          !(await tx.pharmacy.findFirst({
+            where: { id: dto.pharmacyId, approvalStatus: 'APPROVED' },
+            select: { id: true },
+          }))
+        ) {
+          throw new ForbiddenException('Consultation pharmacy is not eligible');
+        }
+        return tx.consultation.create({
+          data: {
+            customerId,
+            symptoms: dto.symptoms.trim(),
+            duration: dto.duration.trim(),
+            age: dto.age,
+            currentMedications: dto.currentMedications?.trim(),
+            allergies: dto.allergies?.trim(),
+            additionalDetails: dto.additionalDetails?.trim(),
+            pharmacyId: dto.pharmacyId,
+            status: 'REQUESTED',
+          },
+          select: detailsSelect,
+        });
+      });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw new ConflictException('Customer already has an active consultation');
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException(
+          'Customer already has an active consultation',
+        );
       }
       throw error;
     }
@@ -32,89 +92,407 @@ export class ConsultationService {
   async listCustomerConsultations(customerId: string) {
     return this.prisma.consultation.findMany({
       where: { customerId },
-      include: {
-        pharmacist: { select: { id: true, name: true, phone: true } },
-        pharmacy: { select: { id: true, name: true } },
-        messages: { orderBy: { createdAt: 'desc' }, take: 1 },
-      },
-      orderBy: { createdAt: 'desc' },
+      select: metadataSelect,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
   }
 
-  private async eligiblePharmacies(tx: Db, userId: string, role: 'OWNER' | 'PHARMACIST') {
+  private async eligiblePharmacies(
+    tx: Db,
+    userId: string,
+    role: 'OWNER' | 'PHARMACIST',
+  ) {
     const memberships = await tx.pharmacyMember.findMany({
-      where: { userId, role, status: 'ACTIVE', user: { role }, pharmacy: { approvalStatus: 'APPROVED' } },
-      select: { pharmacyId: true }, orderBy: { pharmacyId: 'asc' },
+      where: {
+        userId,
+        role,
+        status: 'ACTIVE',
+        user: { role },
+        pharmacy: { approvalStatus: 'APPROVED' },
+      },
+      select: { pharmacyId: true },
+      orderBy: { pharmacyId: 'asc' },
     });
-    if (!memberships.length) throw new ForbiddenException('User is not an active member of an approved pharmacy');
-    return memberships.map(item => item.pharmacyId);
+    if (!memberships.length)
+      throw new ForbiddenException(
+        'User is not an active member of an approved pharmacy',
+      );
+    return memberships.map((item) => item.pharmacyId);
   }
 
   async listPendingConsultationsForPharmacist(userId: string, role: string) {
-    if (role !== 'OWNER' && role !== 'PHARMACIST') throw new ForbiddenException('Pharmacy membership required');
-    const pharmacyIds = await this.eligiblePharmacies(this.prisma, userId, role);
-    // Pending requests contain only assignment metadata, never patient content.
-    const pending = await this.prisma.consultation.findMany({
-      where: { status: 'REQUESTED', pharmacistId: null, OR: [{ pharmacyId: { in: pharmacyIds } }, { pharmacyId: null }] },
-      select: metadataSelect, orderBy: { createdAt: 'desc' },
-    });
-    if (role === 'OWNER') return pending;
-    const assigned = await this.prisma.consultation.findMany({
-      where: { pharmacistId: userId, pharmacyId: { in: pharmacyIds }, status: { in: ['ASSIGNED', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER'] } },
-      include: { customer: { select: { id: true, name: true, phone: true } }, messages: { orderBy: { createdAt: 'desc' }, take: 1 } },
-      orderBy: { createdAt: 'desc' },
-    });
-    return [...assigned, ...pending];
+    if (role !== 'OWNER' && role !== 'PHARMACIST')
+      throw new ForbiddenException('Pharmacy membership required');
+    return this.prisma.$transaction(
+      async (tx) => {
+        const pharmacyIds = await this.eligiblePharmacies(tx, userId, role);
+        const pending = await tx.consultation.findMany({
+          where: {
+            status: 'REQUESTED',
+            pharmacistId: null,
+            OR: [{ pharmacyId: { in: pharmacyIds } }, { pharmacyId: null }],
+          },
+          select: metadataSelect,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        });
+        const assigned = await tx.consultation.findMany({
+          where: {
+            pharmacyId: { in: pharmacyIds },
+            ...(role === 'PHARMACIST' ? { pharmacistId: userId } : {}),
+            status: {
+              in: [
+                'ASSIGNED',
+                'IN_PROGRESS',
+                'WAITING_FOR_CUSTOMER',
+                'COMPLETED',
+                'CANCELLED',
+                'EXPIRED',
+              ],
+            },
+          },
+          select: metadataSelect,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        });
+        // All queue responses contain only assignment metadata. Clinical details are available at the participant-only detail endpoint.
+        return [
+          ...assigned.map((item) => ({
+            ...item,
+            canRead: role === 'PHARMACIST',
+          })),
+          ...pending.map((item) => ({
+            ...item,
+            canRead: false,
+            assignmentMode: role === 'OWNER' ? 'OWNER' : 'SELF',
+          })),
+        ];
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
-  async assignConsultation(userId: string, role: string, consultationId: string, targetPharmacistId?: string) {
-    if (role !== 'OWNER' && role !== 'PHARMACIST') throw new ForbiddenException('Pharmacy membership required');
-    if (role === 'OWNER' && !targetPharmacistId) throw new ForbiddenException('Select an eligible pharmacist; owners cannot claim content access');
-    if (role === 'PHARMACIST' && targetPharmacistId && targetPharmacistId !== userId) throw new ForbiddenException('Pharmacists may claim only for themselves');
+  async listEligiblePharmacists(userId: string, consultationId: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const pharmacyIds = await this.eligiblePharmacies(tx, userId, 'OWNER');
+        const request = await tx.consultation.findUnique({
+          where: { id: consultationId },
+          select: { pharmacyId: true, status: true, pharmacistId: true },
+        });
+        if (!request) throw new NotFoundException('Consultation not found');
+        if (request.pharmacyId && !pharmacyIds.includes(request.pharmacyId))
+          throw new ForbiddenException(
+            'Consultation belongs to another pharmacy',
+          );
+        if (request.status !== 'REQUESTED' || request.pharmacistId)
+          throw new ConflictException(
+            'Consultation is already assigned or closed',
+          );
+        const memberships = await tx.pharmacyMember.findMany({
+          where: {
+            pharmacyId: request.pharmacyId ?? { in: pharmacyIds },
+            role: 'PHARMACIST',
+            status: 'ACTIVE',
+            user: { role: 'PHARMACIST' },
+            pharmacy: { approvalStatus: 'APPROVED' },
+          },
+          select: { user: { select: { id: true, name: true } } },
+          orderBy: { userId: 'asc' },
+        });
+        return [
+          ...new Map(memberships.map(({ user }) => [user.id, user])).values(),
+        ];
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+  }
+
+  async assignConsultation(
+    userId: string,
+    role: string,
+    consultationId: string,
+    targetPharmacistId?: string,
+  ) {
+    if (role !== 'OWNER' && role !== 'PHARMACIST')
+      throw new ForbiddenException('Pharmacy membership required');
+    if (role === 'OWNER' && !targetPharmacistId)
+      throw new ForbiddenException(
+        'Select an eligible pharmacist; owners cannot claim content access',
+      );
+    if (
+      role === 'PHARMACIST' &&
+      targetPharmacistId &&
+      targetPharmacistId !== userId
+    )
+      throw new ForbiddenException('Pharmacists may claim only for themselves');
     const pharmacistId = role === 'PHARMACIST' ? userId : targetPharmacistId!;
-    return this.prisma.$transaction(async tx => {
+    return this.atomic(async (tx) => {
+      await this.lockConsultation(tx, consultationId);
       const actorPharmacyIds = await this.eligiblePharmacies(tx, userId, role);
-      // CAS prevents two pharmacies from taking the same consultation.
-      const consultation = await tx.consultation.findUnique({ where: { id: consultationId }, select: { id: true, pharmacyId: true, status: true, pharmacistId: true } });
-      if (!consultation) throw new NotFoundException('Consultation not found');
-      if (consultation.pharmacyId && !actorPharmacyIds.includes(consultation.pharmacyId)) throw new ForbiddenException('Consultation belongs to another pharmacy');
-      const eligible = await this.eligiblePharmacies(tx, pharmacistId, 'PHARMACIST');
-      const pharmacyId = consultation.pharmacyId ?? actorPharmacyIds.find(id => eligible.includes(id));
-      if (!pharmacyId || !eligible.includes(pharmacyId)) throw new ForbiddenException('Pharmacist is not eligible for this pharmacy');
-      const claimed = await tx.consultation.updateMany({
-        where: { id: consultation.id, status: 'REQUESTED', pharmacistId: null, pharmacyId: consultation.pharmacyId },
-        data: { pharmacistId, pharmacyId, status: 'IN_PROGRESS' },
+      const consultation = await tx.consultation.findUniqueOrThrow({
+        where: { id: consultationId },
+        select: {
+          id: true,
+          pharmacyId: true,
+          status: true,
+          pharmacistId: true,
+        },
       });
-      if (claimed.count !== 1) throw new ConflictException('Consultation is already assigned or closed');
-      await tx.consultationAssignmentHistory.create({ data: { consultationId: consultation.id, pharmacistId, assignedByUserId: userId } });
-      // Owners never receive clinical content, even after assigning staff.
-      return role === 'OWNER'
-        ? tx.consultation.findUniqueOrThrow({ where: { id: consultation.id }, select: metadataSelect })
-        : tx.consultation.findUniqueOrThrow({ where: { id: consultation.id } });
+      if (
+        consultation.pharmacyId &&
+        !actorPharmacyIds.includes(consultation.pharmacyId)
+      )
+        throw new ForbiddenException(
+          'Consultation belongs to another pharmacy',
+        );
+      const eligible = await this.eligiblePharmacies(
+        tx,
+        pharmacistId,
+        'PHARMACIST',
+      );
+      const pharmacyId =
+        consultation.pharmacyId ??
+        actorPharmacyIds.find((id) => eligible.includes(id));
+      if (!pharmacyId || !eligible.includes(pharmacyId))
+        throw new ForbiddenException(
+          'Pharmacist is not eligible for this pharmacy',
+        );
+      const claimed = await tx.consultation.updateMany({
+        where: {
+          id: consultation.id,
+          status: 'REQUESTED',
+          pharmacistId: null,
+          pharmacyId: consultation.pharmacyId,
+        },
+        data: { pharmacistId, pharmacyId, status: 'ASSIGNED' },
+      });
+      if (claimed.count !== 1)
+        throw new ConflictException(
+          'Consultation is already assigned or closed',
+        );
+      await tx.consultationAssignmentHistory.create({
+        data: {
+          consultationId: consultation.id,
+          pharmacistId,
+          assignedByUserId: userId,
+        },
+      });
+      return tx.consultation.findUniqueOrThrow({
+        where: { id: consultation.id },
+        select: metadataSelect,
+      });
     });
   }
 
-  private async participant(tx: Db, userId: string, role: string, consultationId: string) {
-    const consultation = await tx.consultation.findUnique({ where: { id: consultationId }, select: { id: true, customerId: true, pharmacistId: true, pharmacyId: true, status: true } });
+  private async participant(
+    tx: Db,
+    userId: string,
+    role: string,
+    consultationId: string,
+  ) {
+    const consultation = await tx.consultation.findUnique({
+      where: { id: consultationId },
+      select: {
+        id: true,
+        customerId: true,
+        pharmacistId: true,
+        pharmacyId: true,
+        status: true,
+      },
+    });
     if (!consultation) throw new NotFoundException('Consultation not found');
-    if (role === 'CUSTOMER' && consultation.customerId === userId) return consultation;
-    if (role === 'PHARMACIST' && consultation.pharmacistId === userId && consultation.pharmacyId) {
+    if (
+      role === 'CUSTOMER' &&
+      consultation.customerId === userId &&
+      (await tx.user.findFirst({
+        where: { id: userId, role: 'CUSTOMER' },
+        select: { id: true },
+      }))
+    )
+      return consultation;
+    if (
+      role === 'PHARMACIST' &&
+      consultation.pharmacistId === userId &&
+      consultation.pharmacyId
+    ) {
       const eligible = await this.eligiblePharmacies(tx, userId, 'PHARMACIST');
       if (eligible.includes(consultation.pharmacyId)) return consultation;
     }
-    throw new ForbiddenException('User does not have access to consultation content');
+    throw new ForbiddenException(
+      'User does not have access to consultation content',
+    );
+  }
+
+  async getConsultation(userId: string, role: string, consultationId: string) {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.participant(tx, userId, role, consultationId);
+        const detail = await tx.consultation.findUniqueOrThrow({
+          where: { id: consultationId },
+          select: detailsSelect,
+        });
+        return { ...detail, viewerRole: role };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   async listMessages(userId: string, role: string, consultationId: string) {
-    await this.participant(this.prisma, userId, role, consultationId);
-    return this.prisma.chatMessage.findMany({ where: { consultationId }, include: { sender: { select: { id: true, name: true, role: true } } }, orderBy: { createdAt: 'asc' } });
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.participant(tx, userId, role, consultationId);
+        return tx.chatMessage.findMany({
+          where: { consultationId },
+          select: messageSelect,
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
-  async sendMessage(userId: string, role: string, consultationId: string, content: string) {
-    return this.prisma.$transaction(async tx => {
-      const consultation = await this.participant(tx, userId, role, consultationId);
-      if (!messageStates.includes(consultation.status)) throw new ConflictException('Consultation is not open for messages');
-      return tx.chatMessage.create({ data: { consultationId, senderId: userId, content }, include: { sender: { select: { id: true, name: true, role: true } } } });
+  async sendMessage(
+    userId: string,
+    role: string,
+    consultationId: string,
+    content: string,
+  ) {
+    return this.atomic(async (tx) => {
+      await this.lockConsultation(tx, consultationId);
+      const consultation = await this.participant(
+        tx,
+        userId,
+        role,
+        consultationId,
+      );
+      if (!messageStates.includes(consultation.status))
+        throw new ConflictException('Consultation is not open for messages');
+      if (
+        role === 'CUSTOMER' &&
+        consultation.status === 'WAITING_FOR_CUSTOMER'
+      ) {
+        await this.changeState(
+          tx,
+          consultationId,
+          'WAITING_FOR_CUSTOMER',
+          'IN_PROGRESS',
+        );
+      }
+      return tx.chatMessage.create({
+        data: { consultationId, senderId: userId, content: content.trim() },
+        select: messageSelect,
+      });
     });
+  }
+
+  async transition(
+    userId: string,
+    role: string,
+    consultationId: string,
+    action: 'start' | 'wait' | 'complete' | 'cancel',
+  ) {
+    return this.atomic(async (tx) => {
+      await this.lockConsultation(tx, consultationId);
+      const consultation = await this.participant(
+        tx,
+        userId,
+        role,
+        consultationId,
+      );
+      const transitions: Record<
+        typeof action,
+        { actor: string; from: ConsultationStatus[]; to: ConsultationStatus }
+      > = {
+        start: { actor: 'PHARMACIST', from: ['ASSIGNED'], to: 'IN_PROGRESS' },
+        wait: {
+          actor: 'PHARMACIST',
+          from: ['IN_PROGRESS'],
+          to: 'WAITING_FOR_CUSTOMER',
+        },
+        complete: {
+          actor: 'PHARMACIST',
+          from: ['IN_PROGRESS'],
+          to: 'COMPLETED',
+        },
+        cancel: {
+          actor: 'CUSTOMER',
+          from: ['REQUESTED', 'ASSIGNED'],
+          to: 'CANCELLED',
+        },
+      };
+      const transition = transitions[action];
+      if (role !== transition.actor)
+        throw new ForbiddenException(
+          'Consultation action is not permitted for this role',
+        );
+      if (
+        !transition.from.includes(consultation.status) ||
+        !activeStates.includes(consultation.status)
+      )
+        throw new ConflictException('Invalid consultation state transition');
+      await this.changeState(
+        tx,
+        consultationId,
+        consultation.status,
+        transition.to,
+      );
+      if (action === 'cancel')
+        await tx.consultationAssignmentHistory.updateMany({
+          where: { consultationId, unassignedAt: null },
+          data: { unassignedAt: new Date(), reason: 'CUSTOMER_CANCELLED' },
+        });
+      return tx.consultation.findUniqueOrThrow({
+        where: { id: consultationId },
+        select: metadataSelect,
+      });
+    });
+  }
+
+  private async lockConsultation(tx: Db, id: string) {
+    const rows = await tx.$queryRaw<
+      { id: string }[]
+    >`SELECT "id" FROM "Consultation" WHERE "id" = ${id} FOR UPDATE`;
+    if (rows.length !== 1)
+      throw new NotFoundException('Consultation not found');
+  }
+
+  private async changeState(
+    tx: Db,
+    id: string,
+    from: ConsultationStatus,
+    to: ConsultationStatus,
+  ) {
+    const changed = await tx.consultation.updateMany({
+      where: { id, status: from },
+      data: { status: to },
+    });
+    if (changed.count !== 1)
+      throw new ConflictException('Consultation changed concurrently');
+  }
+
+  private async atomic<T>(work: (tx: Db) => Promise<T>): Promise<T> {
+    try {
+      return await this.prisma.$transaction(work, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        (error.code === 'P2034' ||
+          (error.code === 'P2010' && this.isWriteConflict(error.meta)))
+      )
+        throw new ConflictException(
+          'Consultation changed concurrently; refresh and retry',
+        );
+      throw error;
+    }
+  }
+  private isWriteConflict(meta: Record<string, unknown> | undefined): boolean {
+    if (meta?.code === '40001') return true;
+    const adapter = meta?.driverAdapterError as
+      { cause?: { originalCode?: string; kind?: string } } | undefined;
+    return (
+      adapter?.cause?.originalCode === '40001' ||
+      adapter?.cause?.kind === 'TransactionWriteConflict'
+    );
   }
 }

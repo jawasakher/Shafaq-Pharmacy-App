@@ -70,9 +70,14 @@ describe('P0 authorization boundaries across roles', () => {
       await post(assign,outside.token,{}).expect(403);
       for (const token of [owner.token,pharmacist.token,otherStaff.token,outside.token,admin.token,driver.token,other.token]) await get(messages,token).expect(403);
       const assignment=await post(assign,owner.token,{pharmacistId:pharmacist.id}).expect(200);
-      expect(assignment.body.data.status).toBe('IN_PROGRESS');expect(assignment.body.data).not.toHaveProperty('symptoms');
+      expect(assignment.body.data.status).toBe('ASSIGNED');expect(assignment.body.data).not.toHaveProperty('symptoms');
       const clinicalList=await get('/api/v1/pharmacy/consultations',pharmacist.token).expect(200);
-      expect(clinicalList.body.data.find((r: {id:string})=>r.id===id)).toMatchObject({symptoms:'private synthetic clinical content'});
+      const assignedRow=clinicalList.body.data.find((r: {id:string})=>r.id===id);
+      expect(assignedRow).toMatchObject({status:'ASSIGNED',canRead:true});expect(assignedRow).not.toHaveProperty('symptoms');
+      const detail=await get(`/api/v1/consultations/${id}`,pharmacist.token).expect(200);
+      expect(detail.body.data).toMatchObject({symptoms:'private synthetic clinical content'});
+      await post(messages,customer.token,{content:'Synthetic pre-start message'}).expect(409);
+      await post(`/api/v1/consultations/${id}/start`,pharmacist.token,{}).expect(200);
       await post(messages,customer.token,{content:'Synthetic patient message'}).expect(200);
       await post(messages,pharmacist.token,{content:'Synthetic pharmacist message'}).expect(200);
       const clinical=await get(messages,pharmacist.token).expect(200);expect(clinical.body.data).toHaveLength(2);
