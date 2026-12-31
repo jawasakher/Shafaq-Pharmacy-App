@@ -212,6 +212,7 @@ model User {
   chatMessagesSent            ChatMessage[]
   notifications               Notification[]
   auditLogs                   AuditLog[]                      @relation("AuditActor")
+  orderStateTransitions       OrderStateHistory[]
   deviceTokens                DeviceToken[]
 
   @@index([role])
@@ -636,15 +637,18 @@ model OrderStateHistory {
   id            String      @id @default(uuid())
   orderId       String
   order         Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  previousState String?
+  previousState OrderStatus
   newState      OrderStatus
-  actorId       String?
+  actorId       String?     @map("actorUserId")
+  actor         User?       @relation(fields: [actorId], references: [id], onDelete: SetNull, map: "OrderStateHistory_actorUserId_fkey")
   reason        String?
+  requestId     String?
   metadata      Json?
-  timestamp     DateTime    @default(now())
+  timestamp     DateTime    @default(now()) @map("createdAt")
 
-  @@index([orderId, timestamp])
-  @@index([timestamp])
+  @@index([orderId, timestamp], map: "OrderStateHistory_orderId_createdAt_idx")
+  @@index([actorId, timestamp], map: "OrderStateHistory_actorUserId_createdAt_idx")
+  @@index([newState, timestamp], map: "OrderStateHistory_newState_createdAt_idx")
 }
 
 model DeliveryStateHistory {

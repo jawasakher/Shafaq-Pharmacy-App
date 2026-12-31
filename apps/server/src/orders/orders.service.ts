@@ -128,8 +128,8 @@ export class OrdersService {
         actorUserId: string,
         requestId?: string,
     ) {
-        return this.prisma.$transaction(async (tx) => {
-            const assignment = await tx.pharmacyAssignment.findUnique({
+        const result = await this.prisma.$transaction(async (tx) => {
+            const reference = await tx.pharmacyAssignment.findUnique({
                 where: { id: assignmentId },
                 select: {
                     id: true,
@@ -140,16 +140,24 @@ export class OrdersService {
                 },
             });
 
-            if (!assignment) {
+            if (!reference) {
                 throw new NotFoundException('Pharmacy assignment not found');
             }
 
             await this.requireTransferMembership(
                 tx,
-                assignment.pharmacyId,
+                reference.pharmacyId,
                 actorUserId,
             );
 
+            // Serialize competing acceptances for the same order before reading
+            // current assignment/order status. A stale competing offer must not
+            // transfer responsibility again after another pharmacy won.
+            await this.lockOrder(tx, reference.orderId);
+            const assignment = await tx.pharmacyAssignment.findUniqueOrThrow({
+                where: { id: assignmentId },
+                select: { id: true, orderId: true, pharmacyId: true, status: true, expiredAt: true },
+            });
             const order = await tx.order.findUnique({
                 where: { id: assignment.orderId },
                 select: {
@@ -184,7 +192,8 @@ export class OrdersService {
                     );
                 }
 
-                throw new ConflictException('Pharmacy assignment offer has expired');
+                // Commit the expiry/next offer before returning HTTP 409.
+                return null;
             }
 
             if (assignment.status !== 'OFFERED') {
@@ -293,6 +302,11 @@ export class OrdersService {
                 );
             }
 
+            await tx.pharmacyAssignment.updateMany({
+                where: { orderId: order.id, status: 'OFFERED', id: { not: assignment.id } },
+                data: { status: 'CANCELLED', cancelledAt: now },
+            });
+
             if (order.status === 'PENDING') {
                 await this.orderState.transition(tx, {
                     orderId: order.id,
@@ -313,6 +327,8 @@ export class OrdersService {
                 },
             });
         });
+        if (result === null) throw new ConflictException('Pharmacy assignment offer has expired');
+        return result;
     }
 
     async requestOrderTransfer(
@@ -321,6 +337,7 @@ export class OrdersService {
         requestId?: string,
     ) {
         return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, orderId);
             const order = await tx.order.findUnique({
                 where: { id: orderId },
                 select: {
@@ -370,17 +387,26 @@ export class OrdersService {
         });
     }
 
-    async listPharmacyAssignmentOffers(actorUserId: string) {
+    private async listMemberPharmacyIds(actorUserId: string) {
+        const user = await this.prisma.user.findUnique({
+            where: { id: actorUserId },
+            select: { role: true },
+        });
+        if (user?.role !== 'OWNER' && user?.role !== 'PHARMACIST') return [];
         const memberships = await this.prisma.pharmacyMember.findMany({
             where: {
                 userId: actorUserId,
                 status: 'ACTIVE',
-                role: { in: ['OWNER', 'PHARMACIST'] },
+                role: user.role,
+                pharmacy: { approvalStatus: 'APPROVED' },
             },
             select: { pharmacyId: true },
         });
+        return memberships.map(({ pharmacyId }) => pharmacyId);
+    }
 
-        const pharmacyIds = memberships.map((membership) => membership.pharmacyId);
+    async listPharmacyAssignmentOffers(actorUserId: string) {
+        const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
         if (pharmacyIds.length === 0) return [];
 
         const offers = await this.prisma.pharmacyAssignment.findMany({
@@ -395,8 +421,9 @@ export class OrdersService {
         for (const offer of offers) {
             if (offer.expiredAt && offer.expiredAt <= new Date()) {
                 await this.prisma.$transaction(async (tx) => {
+                    await this.lockOrder(tx, offer.orderId);
                     const expired = await tx.pharmacyAssignment.updateMany({
-                        where: { id: offer.id, status: 'OFFERED' },
+                        where: { id: offer.id, status: 'OFFERED', expiredAt: { lte: new Date() } },
                         data: { status: 'EXPIRED' },
                     });
                     if (expired.count === 1) {
@@ -414,11 +441,31 @@ export class OrdersService {
             where: {
                 pharmacyId: { in: pharmacyIds },
                 status: 'OFFERED',
-                order: { status: 'PHARMACY_REVIEWING' },
+                order: { status: { in: ['PENDING', 'PHARMACY_REVIEWING'] } },
+                OR: [{ expiredAt: null }, { expiredAt: { gt: new Date() } }],
             },
             orderBy: [{ offeredAt: 'asc' }, { id: 'asc' }],
             include: {
                 order: { include: { items: true } },
+            },
+        });
+    }
+
+    async listPharmacyReviewingAssignments(actorUserId: string) {
+        const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
+        if (pharmacyIds.length === 0) return [];
+        return this.prisma.pharmacyAssignment.findMany({
+            where: {
+                pharmacyId: { in: pharmacyIds },
+                status: 'ACTIVE',
+                order: { status: 'PHARMACY_REVIEWING' },
+            },
+            orderBy: [{ offeredAt: 'asc' }, { id: 'asc' }],
+            select: {
+                id: true, orderId: true, status: true,
+                order: { select: { id: true, status: true, items: { select: {
+                    id: true, medicineName: true, quantity: true, status: true, unitPrice: true,
+                } } } },
             },
         });
     }
@@ -450,6 +497,7 @@ export class OrdersService {
                 actorUserId,
             );
 
+            await this.lockOrder(tx, assignment.orderId);
             if (assignment.status !== 'OFFERED') {
                 throw new ConflictException(
                     'Pharmacy assignment is not available for rejection',
@@ -495,6 +543,7 @@ export class OrdersService {
         actorUserId: string,
     ) {
         return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, orderId);
             const order =
                 await tx.order.findUnique({
                     where: { id: orderId },
@@ -554,8 +603,10 @@ export class OrdersService {
         orderId: string,
         actorUserId: string,
         dto: PharmacyQuoteDto,
+        requestId?: string,
     ) {
         return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, orderId);
             const order =
                 await tx.order.findUnique({
                     where: { id: orderId },
@@ -778,6 +829,7 @@ export class OrdersService {
                 from: 'PHARMACY_REVIEWING',
                 to: 'PHARMACY_CONFIRMED',
                 actorUserId,
+                requestId,
                 reason: 'Pharmacy confirmed complete order and authoritative price',
             });
 
@@ -786,6 +838,7 @@ export class OrdersService {
                 from: 'PHARMACY_CONFIRMED',
                 to: 'CUSTOMER_CONFIRMATION_PENDING',
                 actorUserId,
+                requestId,
                 reason: 'Final price is available for customer confirmation',
             });
 
@@ -808,6 +861,7 @@ export class OrdersService {
         }
 
         return this.prisma.$transaction(async (tx) => {
+            await this.lockOrder(tx, orderId);
             const order =
                 await tx.order.findUnique({
                     where: { id: orderId },
@@ -860,6 +914,10 @@ export class OrdersService {
                 order.id,
             );
         });
+    }
+
+    private async lockOrder(tx: Prisma.TransactionClient, orderId: string) {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
     }
 
     private async getActiveAssignment(

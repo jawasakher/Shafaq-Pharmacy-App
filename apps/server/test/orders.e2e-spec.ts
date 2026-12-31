@@ -385,13 +385,47 @@ describe('Orders API (e2e)', () => {
         createdOrderIds.add(orderId);
 
         const ownerToken = await createInternalToken(owner.id);
+        const unrelatedOwner = await createUser('OWNER');
+        const unrelatedPharmacy = await createPharmacy('APPROVED', 'OPEN');
+        await prisma.pharmacyMember.create({ data: {
+            pharmacyId: unrelatedPharmacy.id, userId: unrelatedOwner.id,
+            role: 'OWNER', status: 'ACTIVE',
+        } });
+        const unrelatedToken = await createInternalToken(unrelatedOwner.id);
+
+        const offers = await request(app.getHttpServer())
+            .get('/api/v1/pharmacy/assignments/offers')
+            .set('Authorization', `Bearer ${ownerToken}`).expect(200);
+        expect(offers.body.data.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: assignmentId, orderId, order: expect.objectContaining({ status: 'PENDING' }) }),
+        ]));
+        const otherOffers = await request(app.getHttpServer())
+            .get('/api/v1/pharmacy/assignments/offers')
+            .set('Authorization', `Bearer ${unrelatedToken}`).expect(200);
+        expect(otherOffers.body.data.items).not.toEqual(expect.arrayContaining([
+            expect.objectContaining({ orderId }),
+        ]));
 
         await request(app.getHttpServer())
             .post(
                 `/api/v1/pharmacy/assignments/${assignmentId}/accept`,
             )
             .set('Authorization', `Bearer ${ownerToken}`)
+            .set('x-request-id', 'order-receive-e2e')
             .expect(200);
+
+        const queue = await request(app.getHttpServer())
+            .get('/api/v1/pharmacy/assignments/reviewing')
+            .set('Authorization', `Bearer ${ownerToken}`).expect(200);
+        expect(queue.body.data.items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ orderId, status: 'ACTIVE', order: expect.objectContaining({ status: 'PHARMACY_REVIEWING', items: expect.any(Array) }) }),
+        ]));
+        const otherQueue = await request(app.getHttpServer())
+            .get('/api/v1/pharmacy/assignments/reviewing')
+            .set('Authorization', `Bearer ${unrelatedToken}`).expect(200);
+        expect(otherQueue.body.data.items).not.toEqual(expect.arrayContaining([
+            expect.objectContaining({ orderId }),
+        ]));
 
         const previousBase = process.env.SHAFAQ_PRICING_BASE_FEE;
         const previousPerKm = process.env.SHAFAQ_PRICING_PER_KM;
@@ -411,6 +445,7 @@ describe('Orders API (e2e)', () => {
                     'Authorization',
                     `Bearer ${ownerToken}`,
                 )
+                .set('x-request-id', 'order-quote-e2e')
                 .send({
                     items: [
                         {
@@ -467,6 +502,19 @@ describe('Orders API (e2e)', () => {
                     }),
                 ]),
             );
+            const history = await prisma.orderStateHistory.findMany({ where: { orderId } });
+            expect(history).toHaveLength(3);
+            expect(history).toEqual(expect.arrayContaining([
+                expect.objectContaining({ previousState: 'PENDING', newState: 'PHARMACY_REVIEWING', actorId: owner.id, requestId: 'order-receive-e2e', timestamp: expect.any(Date) }),
+                expect.objectContaining({ previousState: 'PHARMACY_REVIEWING', newState: 'PHARMACY_CONFIRMED', actorId: owner.id, requestId: 'order-quote-e2e', timestamp: expect.any(Date) }),
+                expect.objectContaining({ previousState: 'PHARMACY_CONFIRMED', newState: 'CUSTOMER_CONFIRMATION_PENDING', actorId: owner.id, requestId: 'order-quote-e2e', timestamp: expect.any(Date) }),
+            ]));
+            const afterQuote = await request(app.getHttpServer())
+                .get('/api/v1/pharmacy/assignments/reviewing')
+                .set('Authorization', `Bearer ${ownerToken}`).expect(200);
+            expect(afterQuote.body.data.items).not.toEqual(expect.arrayContaining([
+                expect.objectContaining({ orderId }),
+            ]));
         } finally {
             if (previousBase === undefined) {
                 delete process.env.SHAFAQ_PRICING_BASE_FEE;
