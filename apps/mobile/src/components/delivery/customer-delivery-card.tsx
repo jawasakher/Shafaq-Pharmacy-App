@@ -26,7 +26,7 @@ export function CustomerDeliveryCard({orderId}:{orderId:string}) {
       setError('');
     } catch {setError('تعذر تحديث حالة التوصيل');}
   },[orderId]);
-  useEffect(() => {setCode(null);void load();const timer=setInterval(()=>void load(),15000);return()=>clearInterval(timer);},[load]);
+  useEffect(() => {void Promise.resolve().then(load);const timer=setInterval(()=>void load(),15000);return()=>clearInterval(timer);},[load]);
   const issue = async () => {
     if (!delivery || busy) return;
     setBusy(true);

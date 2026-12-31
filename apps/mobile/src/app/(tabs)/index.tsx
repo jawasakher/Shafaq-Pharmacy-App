@@ -94,7 +94,7 @@ export default function HomeScreen() {
 
                 <View style={styles.buttonContent}>
                   <ThemedText style={styles.primaryButtonTitle}>
-                    اطلب دواءك
+                    {draft.medicines.length ? 'متابعة مسودة الطلب' : 'اطلب دواءك'}
                   </ThemedText>
 
                   <ThemedText style={styles.primaryButtonText}>

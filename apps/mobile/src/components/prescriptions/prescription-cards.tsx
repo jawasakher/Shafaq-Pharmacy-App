@@ -39,20 +39,19 @@ function usePrescription(orderId: string) {
 }
 
 function PrivateImage({ url, version, onViewed, onFailed }: { url: string; version: number; onViewed: (version: number) => void; onFailed: () => void }) {
-    const [source, setSource] = useState<{ uri: string; headers?: Record<string, string> }>();
+    const [source, setSource] = useState<{ url: string; uri: string; headers?: Record<string, string> }>();
     useEffect(() => {
         let alive = true;
         let release: (() => void) | undefined;
         const controller = new AbortController();
-        setSource(undefined);
         void privateImageSource(url, controller.signal).then(result => {
             if (!alive) { result.release?.(); return; }
             release = result.release;
-            setSource({ uri: result.uri, headers: result.headers });
+            setSource({ url, uri: result.uri, headers: result.headers });
         }).catch(() => { if (alive) onFailed(); });
         return () => { alive = false; controller.abort(); release?.(); };
     }, [url, onFailed]);
-    return source ? <Image source={source} style={styles.image} contentFit="contain" cachePolicy="none" onLoad={() => onViewed(version)} onError={onFailed} /> : null;
+    return source && source.url === url ? <Image source={{uri:source.uri,headers:source.headers}} style={styles.image} contentFit="contain" cachePolicy="none" onLoad={() => onViewed(version)} onError={onFailed} /> : null;
 }
 
 export function PrescriptionReviewCard({ orderId }: { orderId: string }) {

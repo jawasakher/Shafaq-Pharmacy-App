@@ -74,7 +74,7 @@ export default function OrderTrackingScreen() {
           {order.stateHistory?.map((row, i) => <ThemedText key={`${row.timestamp}-${i}`} style={styles.body}>{orderStatusLabel(row.newState)}</ThemedText>)}
         </View>}
         {order && order.id === orderId && (order.requiresPrescription || order.prescription) && <CustomerPrescriptionCard orderId={order.id} required={order.requiresPrescription}/>}
-        {order && order.id === orderId && ['READY_FOR_PICKUP','IN_DELIVERY','DELIVERED','COMPLETED'].includes(order.status) && <CustomerDeliveryCard orderId={order.id}/>}
+        {order && order.id === orderId && ['READY_FOR_PICKUP','IN_DELIVERY','DELIVERED','COMPLETED'].includes(order.status) && <CustomerDeliveryCard key={order.id} orderId={order.id}/>}
       </ScrollView>
     </SafeAreaView>
   </ThemedView>;

@@ -20,16 +20,14 @@ export default function PrivacySecurityScreen() {
   const [activeInfo, setActiveInfo] = useState<InfoType>(null);
 
   useEffect(() => {
-    loadSettings();
-  }, []);
-
-  const loadSettings = async () => {
-    try {
-      const saved = await readAccountRecord<{location:boolean;notifications:boolean}>('privacy');
+    let active = true;
+    void readAccountRecord<{location:boolean;notifications:boolean}>('privacy').then(saved => {
+      if (!active) return;
       setLocationEnabled(Boolean(saved?.location));
       setNotificationsEnabled(Boolean(saved?.notifications));
-    } catch { /* permissions remain disabled */ }
-  };
+    }).catch(() => { /* permissions remain disabled */ });
+    return () => {active = false;};
+  }, []);
   const handleLocationChange = async (value: boolean) => {
     try { await writeAccountRecord('privacy', {location:value, notifications:notificationsEnabled}); setLocationEnabled(value); } catch { }
   };

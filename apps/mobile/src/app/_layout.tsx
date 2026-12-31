@@ -66,7 +66,7 @@ export default function RootLayout() {
             setSessionUser(user); setSessionOffline(false);
             if (reason === 'expired') Alert.alert('انتهت الجلسة', 'يرجى تسجيل الدخول مجدداً');
         });
-        void refreshSession();
+        void Promise.resolve().then(refreshSession);
         const state = AppState.addEventListener('change', (next) => {
             if (next === 'active') void refreshSession();
         });

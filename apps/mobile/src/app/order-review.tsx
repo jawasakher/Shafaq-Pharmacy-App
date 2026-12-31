@@ -17,7 +17,7 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy, isRestoring, prescriptionExpected, location, clearDraft, persistenceError } = useOrderDraft();
+    const { medicines, pharmacy, prescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, prescriptionExpected, location, clearDraft, persistenceError } = useOrderDraft();
     const latitude = location?.latitude; const longitude = location?.longitude;
     const pending = useRef(submission);
     const [error, setError] = useState('');
