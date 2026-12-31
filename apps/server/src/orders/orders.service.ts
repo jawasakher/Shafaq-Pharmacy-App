@@ -162,12 +162,23 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         stateHistory: { orderBy: { timestamp: 'asc' }, select: { previousState: true, newState: true, timestamp: true } },
     } as const;
 
-    async listCustomerOrders(customerId: string) {
-        const orders = await this.prisma.order.findMany({
-            where: { customerId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            include: this.customerOrderInclude,
-        });
-        return { items: orders.map(order => this.toOrderResponse(order)) };
+    async listCustomerOrders(customerId: string, cursor?: string, rawLimit?: string, status?: string) {
+        const limit = rawLimit === undefined ? 30 : Number(rawLimit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100 || (cursor !== undefined && !/^[a-zA-Z0-9-]{1,64}$/.test(cursor)) || (status && !Object.values(OrderStatus).includes(status as OrderStatus))) throw new BadRequestException('Invalid order page');
+        const where = {customerId,...(status ? {status:status as OrderStatus} : {})};
+        return this.prisma.$transaction(async tx => {
+            if (cursor && !await tx.order.findFirst({where:{...where,id:cursor},select:{id:true}})) throw new NotFoundException('Order page not found');
+            const rows = await tx.order.findMany({where,orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit+1,
+                ...(cursor ? {cursor:{id:cursor},skip:1} : {}), include:this.customerOrderInclude});
+            const page=rows.slice(0,limit);
+            return {items:page.map(order=>this.toOrderResponse(order)),nextCursor:rows.length>limit ? page[page.length-1].id : null};
+        },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+    }
+
+    async customerAssignmentHistory(customerId:string,orderId:string) {
+        const order=await this.prisma.order.findFirst({where:{id:orderId,customerId},select:{assignments:{orderBy:[{createdAt:'asc'},{id:'asc'}],select:{id:true,orderId:true,pharmacyId:true,status:true,offeredAt:true,activatedAt:true,expiredAt:true,pharmacy:{select:{id:true,name:true}}}}}});
+        if(!order)throw new NotFoundException('Order not found');
+        return order.assignments;
     }
 
     async getCustomerOrder(customerId: string, orderId: string) {

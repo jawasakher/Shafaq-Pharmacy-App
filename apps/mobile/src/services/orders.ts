@@ -46,8 +46,8 @@ export function orderPharmacy(order: Order) {
     ?? 'لم تُحدد الصيدلية';
 }
 
-export function listOrders() {
-  return apiRequest<{ items: Order[] }>('/orders');
+export function listOrders(cursor?:string) {
+  return apiRequest<{ items: Order[];nextCursor:string|null }>(`/orders?limit=30${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
 }
 
 export function getOrder(orderId: string) {

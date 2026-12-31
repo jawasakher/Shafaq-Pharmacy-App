@@ -222,6 +222,11 @@ describe('Orders API (e2e)', () => {
             .set('Authorization', `Bearer ${other.token}`).expect(404);
         await request(app.getHttpServer()).get(`/api/v1/orders/${orderId}`)
             .set('Authorization', `Bearer ${customer.token}`).expect(200);
+        await request(app.getHttpServer()).get(`/api/v1/orders/${orderId}/assignments`).set('Authorization', `Bearer ${other.token}`).expect(404);
+        const assignments=await request(app.getHttpServer()).get(`/api/v1/orders/${orderId}/assignments`).set('Authorization', `Bearer ${customer.token}`).expect(200);
+        expect(assignments.body.data.items).toHaveLength(1);
+        await request(app.getHttpServer()).get('/api/v1/orders').query({cursor:orderId}).set('Authorization', `Bearer ${other.token}`).expect(404);
+        await request(app.getHttpServer()).get('/api/v1/orders').query({limit:101}).set('Authorization', `Bearer ${customer.token}`).expect(400);
     });
 
     it('atomically reconciles abandoned submissions, including a late POST and independent customers', async () => {

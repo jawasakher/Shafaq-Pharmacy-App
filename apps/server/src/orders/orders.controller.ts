@@ -8,9 +8,11 @@ import {
     Param,
     Post,
     Req,
+    Query,
     UseGuards,
 } from '@nestjs/common';
 import type { Request } from 'express';
+import {randomUUID} from 'node:crypto';
 
 import { CustomerIdentityGuard } from '../identity/customer-identity.guard.js';
 import { InternalIdentityGuard } from '../identity/internal-identity.guard.js';
@@ -53,8 +55,8 @@ export class OrdersController {
     @Get()
     @UseGuards(CustomerIdentityGuard, RolesGuard)
     @Roles('CUSTOMER')
-    listOrders(@Req() request: AuthenticatedRequest) {
-        return this.ordersService.listCustomerOrders(request.user.id);
+    listOrders(@Req() request: AuthenticatedRequest,@Query('cursor') cursor?:string,@Query('limit') limit?:string,@Query('status') status?:string) {
+        return this.ordersService.listCustomerOrders(request.user.id,cursor,limit,status);
     }
 
     @Post('submission-status')
@@ -78,6 +80,13 @@ export class OrdersController {
     @Roles('CUSTOMER')
     getOrder(@Req() request: AuthenticatedRequest, @Param('orderId') orderId: string) {
         return this.ordersService.getCustomerOrder(request.user.id, orderId);
+    }
+
+    @Get(':orderId/assignments')
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
+    async getAssignmentHistory(@Req() request:AuthenticatedRequest,@Param('orderId') orderId:string) {
+        return {success:true,requestId:randomUUID(),data:{items:await this.ordersService.customerAssignmentHistory(request.user.id,orderId)}};
     }
 
     @Post(':orderId/prepare')
