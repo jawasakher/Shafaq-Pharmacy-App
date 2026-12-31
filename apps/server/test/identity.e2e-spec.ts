@@ -381,7 +381,7 @@ describe('Identity authentication (e2e)', () => {
     const find = vi.spyOn(prisma.authSession, 'findUnique').mockRejectedValueOnce(new Error('synthetic outage'));
     try { await request(app.getHttpServer()).get('/api/v1/me').set('Authorization', `Bearer ${session.token}`).expect(503); }
     finally { find.mockRestore(); }
-    const update = vi.spyOn(prisma.authSession, 'updateMany').mockRejectedValueOnce(new Error('synthetic outage'));
+    const update = vi.spyOn(prisma, '$transaction').mockRejectedValueOnce(new Error('synthetic outage'));
     try { await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Authorization', `Bearer ${session.token}`).expect(503); }
     finally { update.mockRestore(); }
     await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Authorization', `Bearer ${session.token}`).expect(201);
