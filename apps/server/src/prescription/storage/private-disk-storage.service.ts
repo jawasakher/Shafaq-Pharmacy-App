@@ -4,7 +4,7 @@ import {
     InternalServerErrorException,
 } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type {
@@ -45,8 +45,20 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
         const storageKey = randomUUID() + extension;
         const absolutePath = this.resolveSafe(storageKey);
 
-        await mkdir(dirname(absolutePath), { recursive: true, mode: 0o700 });
-        await writeFile(absolutePath, input.bytes, { flag: 'wx', mode: 0o600 });
+        let created = false;
+        try {
+            await mkdir(dirname(absolutePath), { recursive: true, mode: 0o700 });
+            const handle = await open(absolutePath, 'wx', 0o600);
+            created = true;
+            try {
+                await handle.writeFile(input.bytes);
+                await handle.sync();
+            } finally { await handle.close(); }
+        } catch {
+            // Remove only the new file this call created, never an existing path.
+            if (created) await unlink(absolutePath).catch(() => undefined);
+            throw new InternalServerErrorException('Private prescription storage is unavailable');
+        }
 
         return {
             storageKey,

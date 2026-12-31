@@ -467,29 +467,27 @@ describe('Prescription API (e2e)', () => {
         const reupload = `/api/v1/prescriptions/${upload.body.id}/reupload`;
         const attempts = await Promise.all([1, 2].map(() => request(app.getHttpServer()).post(reupload).set('Authorization', authorization)
             .attach('file', png, { filename: 'replacement.png', contentType: 'image/png' })));
-        expect(attempts.map(r => r.status).sort()).toEqual([201, 409]);
+        expect(attempts.map(r => r.status).sort((a, b) => a - b)).toEqual([201, 409]);
         await request(app.getHttpServer()).get(old.pathname + old.search).set('Authorization', authorization).expect(404);
         await request(app.getHttpServer()).post(review).set('Authorization', staff)
             .send({ decision: 'ACCEPT', version: 1 }).expect(409);
+        await app.close();
         const restarted = await Test.createTestingModule({ imports: [AppModule] })
             .overrideProvider(OTP_DELIVERY).useClass(TestOtpDeliveryService).compile();
-        const secondApp = restarted.createNestApplication();
-        await secondApp.init();
-        try {
-            const fresh = await request(secondApp.getHttpServer()).get(path).set('Authorization', authorization).expect(200);
-            expect(fresh.body.latestVersion.version).toBe(2);
-            const current = new URL(fresh.body.downloadUrl);
-            const downloaded = await request(secondApp.getHttpServer()).get(current.pathname + current.search)
-                .set('Authorization', authorization).expect(200);
-            expect(downloaded.body).toEqual(png);
-            const staffLink = await request(secondApp.getHttpServer()).get(path).set('Authorization', staff).expect(200);
-            const staffUrl = new URL(staffLink.body.downloadUrl);
-            await prisma.pharmacyMember.updateMany({ where: { userId: f.pharmacist.id, pharmacyId: f.pharmacy.id }, data: { status: 'INACTIVE' } });
-            const denied = await request(secondApp.getHttpServer()).get(staffUrl.pathname + staffUrl.search).set('Authorization', staff);
-            expect([401, 403]).toContain(denied.status);
-        } finally {
-            await secondApp.close();
-        }
+        app = restarted.createNestApplication();
+        await app.init();
+        prisma = app.get(PrismaService);
+        const fresh = await request(app.getHttpServer()).get(path).set('Authorization', authorization).expect(200);
+        expect(fresh.body.latestVersion.version).toBe(2);
+        const current = new URL(fresh.body.downloadUrl);
+        const downloaded = await request(app.getHttpServer()).get(current.pathname + current.search)
+            .set('Authorization', authorization).expect(200);
+        expect(downloaded.body).toEqual(png);
+        const staffLink = await request(app.getHttpServer()).get(path).set('Authorization', staff).expect(200);
+        const staffUrl = new URL(staffLink.body.downloadUrl);
+        await prisma.pharmacyMember.updateMany({ where: { userId: f.pharmacist.id, pharmacyId: f.pharmacy.id }, data: { status: 'INACTIVE' } });
+        const denied = await request(app.getHttpServer()).get(staffUrl.pathname + staffUrl.search).set('Authorization', staff);
+        expect([401, 403]).toContain(denied.status);
     });
 
     it('serializes competing initial uploads and review decisions; only one becomes authoritative', async () => {
@@ -498,14 +496,14 @@ describe('Prescription API (e2e)', () => {
         const path = `/api/v1/orders/${f.order.id}/prescription`;
         const uploads = await Promise.all([1, 2].map(() => request(app.getHttpServer()).post(path).set('Authorization', authorization)
             .attach('file', png, { filename: 'synthetic.png', contentType: 'image/png' })));
-        expect(uploads.map(r => r.status).sort()).toEqual([201, 201]);
+        expect(uploads.map(r => r.status).sort((a, b) => a - b)).toEqual([201, 201]);
         expect(uploads[0].body.id).toBe(uploads[1].body.id);
         const prescriptionId = uploads[0].body.id;
         await request(app.getHttpServer()).post(path).set('Authorization', authorization).attach('file', Buffer.concat([png, Buffer.from([0])]), { filename: 'different.png', contentType: 'image/png' }).expect(409);
         const review = `/api/v1/prescriptions/${prescriptionId}/review`;
         const decisions = await Promise.all(['ACCEPT', 'REUPLOAD'].map(decision => request(app.getHttpServer()).post(review)
             .set('Authorization', 'Bearer ' + f.pharmacistToken).send({ decision, version: 1, rejectionReason: 'Synthetic reason' })));
-        expect(decisions.map(r => r.status).sort()).toEqual([201, 409]);
+        expect(decisions.map(r => r.status).sort((a, b) => a - b)).toEqual([201, 409]);
         const saved = await prisma.prescription.findUnique({ where: { id: prescriptionId }, include: { versions: true } });
         expect(saved?.status).toBe(saved?.versions[0].status);
         expect(saved?.versions).toHaveLength(1);
