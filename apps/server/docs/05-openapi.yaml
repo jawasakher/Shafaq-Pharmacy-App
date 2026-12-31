@@ -745,311 +745,1601 @@ paths:
         '404':
           description: Superseded or unavailable file
 
-  /payments:
-    post:
-      tags: [Payments]
-      summary: Create a payment attempt
-      description: |
-        Payment is abstracted behind a provider adapter. Provider-specific
-        authentication, API fields, and webhook contracts are defined outside
-        this generic API contract until officially verified.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreatePaymentInput'
-      responses:
-        '201':
-          description: Payment attempt created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PaymentResponse'
-        '409':
-          $ref: '#/components/responses/Conflict'
-
-  /payments/{paymentId}:
-    parameters:
-      - $ref: '#/components/parameters/PaymentId'
-    get:
-      tags: [Payments]
-      summary: Get payment status
-      responses:
-        '200':
-          description: Payment
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PaymentResponse'
-
   /payments/webhook:
     post:
-      tags: [Payments]
+      tags:
+      - Payments
       security: []
-      summary: Disabled legacy payment webhook
       deprecated: true
-      description: |
-        Real provider integration is not available until its official contract
-        is verified. This route never processes or persists incoming events
-        and never changes order/payment state.
+      summary: Disabled legacy payment webhook
+      description: Always rejects with 503. No provider contract has been verified; incoming data is never read into payment, payment-event or order records. No provider-specific route or payment initiation/status API is implemented. Historical PAID rows do not establish trusted payment evidence. See FINAL-payment-delivery-release-gate.md.
       responses:
         '503':
           description: PAYMENT_PROVIDER_UNAVAILABLE
-
-  /payments/webhooks/{provider}:
-    parameters:
-      - name: provider
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_PROVIDER_UNAVAILABLE
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/me:
+    get:
+      tags:
+      - Drivers
+      security:
+      - bearerAuth: []
+      summary: Get driver profile and availability
+      description: Internal session, DRIVER role, approved driver. Only the current driver profile is returned.
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - approvalStatus
+                    - availability
+                    properties:
+                      id:
+                        type: string
+                      approvalStatus:
+                        type: string
+                        enum:
+                        - APPROVED
+                      availability:
+                        type: string
+                        enum:
+                        - OFFLINE
+                        - AVAILABLE
+                        - BUSY
+                    additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+  /driver/availability:
+    post:
+      tags:
+      - Drivers
+      security:
+      - bearerAuth: []
+      summary: Change own availability
+      description: Internal session, DRIVER role, approved driver. OFFLINE or AVAILABLE only. BUSY is controlled by active delivery/exception state and cannot be changed by this endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - availability
+              properties:
+                availability:
+                  type: string
+                  enum:
+                  - OFFLINE
+                  - AVAILABLE
+              additionalProperties: false
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - approvalStatus
+                    - availability
+                    properties:
+                      id:
+                        type: string
+                      approvalStatus:
+                        type: string
+                        enum:
+                        - APPROVED
+                      availability:
+                        type: string
+                        enum:
+                        - OFFLINE
+                        - AVAILABLE
+                        - BUSY
+                    additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '400':
+          description: Invalid request data
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+  /driver/location:
+    post:
+      tags:
+      - Drivers
+      security:
+      - bearerAuth: []
+      summary: Record own current location
+      description: Internal session, DRIVER role, approved driver. Records the current location and history transactionally. Offline drivers are rejected. Coordinates are not a client-supplied delivery assignment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - latitude
+              - longitude
+              properties:
+                latitude:
+                  type: number
+                  minimum: -90
+                  maximum: 90
+                longitude:
+                  type: number
+                  minimum: -180
+                  maximum: 180
+                heading:
+                  type: number
+                  minimum: 0
+                  exclusiveMaximum: 360
+                speed:
+                  type: number
+                  minimum: 0
+                  maximum: 999
+              additionalProperties: false
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - driverId
+                    - deliveryId
+                    - latitude
+                    - longitude
+                    - recordedAt
+                    properties:
+                      id:
+                        type: string
+                      driverId:
+                        type: string
+                      deliveryId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      latitude:
+                        type: string
+                        description: Decimal serialized as a string by Prisma
+                      longitude:
+                        type: string
+                        description: Decimal serialized as a string by Prisma
+                      recordedAt:
+                        type: string
+                        format: date-time
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '400':
+          description: Invalid request data
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+  /driver/offers:
+    get:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: List own available, unexpired offers
+      description: Internal session, DRIVER role, approved driver. Available drivers see only their own active offers; only pickup location/order identifier, not destination or fee, is exposed.
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - deliveryId
+                      - status
+                      - expiresAt
+                      - delivery
+                      properties:
+                        id:
+                          type: string
+                        deliveryId:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                          - OFFERED
+                        expiresAt:
+                          type: string
+                          format: date-time
+                        delivery:
+                          type: object
+                          required:
+                          - pickupAddress
+                          - order
+                          properties:
+                            pickupAddress:
+                              type: string
+                            order:
+                              type: object
+                              required:
+                              - id
+                              properties:
+                                id:
+                                  type: string
+                              additionalProperties: false
+                          additionalProperties: false
+                      additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+  /driver/offers/{id}/accept:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Accept an offer assigned to the caller
+      description: Internal session, DRIVER role, approved driver. First valid acceptance wins; order moves to IN_DELIVERY and driver becomes BUSY atomically. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
         in: path
         required: true
+        description: Delivery offer ID, not delivery ID
         schema:
           type: string
-    post:
-      tags: [Payments]
-      security: []
-      summary: Receive a verified payment provider webhook (future contract)
-      description: |
-        Not implemented; real payment integration is disabled.
-        Webhook events must be authenticated according to the provider's
-        official contract, stored idempotently, and reconciled into the
-        internal payment state machine. UNKNOWN is not treated as FAILED.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: true
       responses:
         '200':
-          description: Webhook accepted
+          description: Successful actor-scoped result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /drivers/me:
-    get:
-      tags: [Drivers]
-      summary: Get current driver's profile and status
-      responses:
-        '200':
-          description: Driver profile
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /drivers/me/availability:
-    patch:
-      tags: [Drivers]
-      summary: Change driver availability
-      description: |
-        Driver availability is controlled by backend state rules.
-        A driver cannot become AVAILABLE unless approval status is APPROVED.
-        BUSY is controlled by active delivery/exception state.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [availabilityStatus]
-              properties:
-                availabilityStatus:
-                  $ref: '#/components/schemas/DriverAvailabilityStatus'
-      responses:
-        '200':
-          description: Availability updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
         '409':
-          $ref: '#/components/responses/Conflict'
-
-  /deliveries:
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/active:
     get:
-      tags: [Deliveries]
-      summary: List deliveries visible to the current user
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Get own active delivery
+      description: Internal session, DRIVER role, approved driver. Returns the assigned active trip and its fee/cash snapshot, or null; no other driver's trip is returned.
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    anyOf:
+                    - type: object
+                      required:
+                      - id
+                      - orderId
+                      - driverId
+                      - status
+                      - pickupAddress
+                      - dropoffAddress
+                      - order
+                      - cashCollection
+                      properties:
+                        id:
+                          type: string
+                        orderId:
+                          type: string
+                        driverId:
+                          anyOf:
+                          - type: string
+                          - type: 'null'
+                        status:
+                          type: string
+                          enum:
+                          - NOT_STARTED
+                          - SEARCHING_FOR_DRIVER
+                          - DRIVER_ASSIGNED
+                          - GOING_TO_PHARMACY
+                          - ARRIVED_AT_PHARMACY
+                          - HANDOVER_PENDING
+                          - PICKED_UP
+                          - ON_THE_WAY
+                          - ARRIVING_SOON
+                          - OTP_PENDING
+                          - DELIVERED
+                          - CASH_PENDING
+                          - COMPLETED
+                          - EXCEPTION
+                        pickupAddress:
+                          type: string
+                        dropoffAddress:
+                          type: string
+                        order:
+                          type: object
+                          required:
+                          - id
+                          - deliveryFee
+                          - currency
+                          properties:
+                            id:
+                              type: string
+                            deliveryFee:
+                              anyOf:
+                              - type: string
+                                description: Decimal serialized as a string by Prisma
+                              - type: 'null'
+                            currency:
+                              type: string
+                          additionalProperties: false
+                        cashCollection:
+                          anyOf:
+                          - type: object
+                            required:
+                            - expectedAmount
+                            - status
+                            - currency
+                            properties:
+                              expectedAmount:
+                                type: string
+                                description: Decimal serialized as a string by Prisma
+                              status:
+                                type: string
+                                enum:
+                                - NOT_DUE
+                                - DUE
+                                - RECEIVED
+                                - UNPAID
+                                - PARTIALLY_PAID
+                                - DISPUTED
+                              currency:
+                                type: string
+                            additionalProperties: true
+                          - type: 'null'
+                      additionalProperties: true
+                    - type: 'null'
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+  /driver/history:
+    get:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: List own completed deliveries
+      description: Internal session, DRIVER role, approved driver. Returns at most 100 completed deliveries for the current driver.
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - orderId
+                      - status
+                      - completedAt
+                      properties:
+                        id:
+                          type: string
+                        orderId:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                          - COMPLETED
+                        completedAt:
+                          anyOf:
+                          - type: string
+                            format: date-time
+                          - type: 'null'
+                      additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+  /driver/deliveries/{id}/status:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Advance own trip by one allowed driver transition
+      description: 'Internal session, DRIVER role, approved driver. Allowed next steps only: DRIVER_ASSIGNED → GOING_TO_PHARMACY → ARRIVED_AT_PHARMACY; after handover and pickup, PICKED_UP → ON_THE_WAY → ARRIVING_SOON → OTP_PENDING. Other transitions use dedicated operations. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.'
       parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-      responses:
-        '200':
-          description: Delivery list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryListResponse'
-
-  /deliveries/{deliveryId}:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    get:
-      tags: [Deliveries]
-      summary: Get delivery status
-      responses:
-        '200':
-          description: Delivery
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryResponse'
-
-  /deliveries/{deliveryId}/accept:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    post:
-      tags: [Deliveries]
-      summary: Driver accepts a delivery offer
-      description: |
-        First valid acceptance wins. The backend must enforce this
-        atomically so that only one driver becomes active for an order.
-      responses:
-        '200':
-          description: Delivery assigned
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryResponse'
-        '409':
-          $ref: '#/components/responses/Conflict'
-
-  /deliveries/{deliveryId}/arrive-pharmacy:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    post:
-      tags: [Deliveries]
-      summary: Driver confirms arrival at pharmacy
-      responses:
-        '200':
-          description: Delivery updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryResponse'
-
-  /deliveries/{deliveryId}/handover/confirm:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    post:
-      tags: [Deliveries]
-      summary: Confirm pharmacy-driver handover step
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [actor]
-              properties:
-                actor:
-                  type: string
-                  enum: [PHARMACY, DRIVER]
-      responses:
-        '200':
-          description: Handover state updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryResponse'
-
-  /deliveries/{deliveryId}/pickup:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    post:
-      tags: [Deliveries]
-      summary: Confirm medicine pickup
-      responses:
-        '200':
-          description: Delivery is picked up
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeliveryResponse'
-
-  /deliveries/{deliveryId}/status:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
-    post:
-      tags: [Deliveries]
-      summary: Advance delivery through an allowed state transition
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [status]
+              required:
+              - status
               properties:
                 status:
-                  $ref: '#/components/schemas/DeliveryStatus'
+                  type: string
+                  enum:
+                  - GOING_TO_PHARMACY
+                  - ARRIVED_AT_PHARMACY
+                  - ON_THE_WAY
+                  - ARRIVING_SOON
+                  - OTP_PENDING
+              additionalProperties: false
       responses:
         '200':
-          description: Delivery updated
+          description: Successful actor-scoped result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DeliveryResponse'
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
         '409':
-          $ref: '#/components/responses/Conflict'
-
-  /deliveries/{deliveryId}/otp/verify:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/deliveries/{id}/pickup:
     post:
-      tags: [Deliveries]
-      summary: Verify delivery OTP
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Confirm physical pickup after pharmacy handover
+      description: Internal session, DRIVER role, approved driver. Only HANDOVER_PENDING can become PICKED_UP. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/deliveries/{id}/otp/verify:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Verify recipient handoff OTP
+      description: Internal session, DRIVER role, approved driver. Requires OTP_PENDING and an active latest, unexpired six-digit code. Single use; three attempts per code. Successful verification records DELIVERED, then CASH_PENDING; it does not mark the order COMPLETED. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [otp]
+              required:
+              - otp
               properties:
                 otp:
                   type: string
-                  minLength: 4
-                  maxLength: 10
+                  pattern: ^[0-9]{6}$
+              additionalProperties: false
       responses:
         '200':
-          description: OTP accepted
+          description: Successful actor-scoped result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DeliveryResponse'
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
         '400':
-          $ref: '#/components/responses/BadRequest'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-
-  /deliveries/{deliveryId}/cash:
-    parameters:
-      - $ref: '#/components/parameters/DeliveryId'
+          description: Invalid request data
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/deliveries/{id}/complete:
     post:
-      tags: [Deliveries]
-      summary: Record cash collection outcome
-      description: |
-        Cash resolution is separate from the DELIVERED state.
-        The driver remains BUSY until cash is resolved or an explicit
-        exception is resolved.
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Record exact cash and complete a synthetic delivery
+      description: Internal session, DRIVER role, approved driver. Only CASH_PENDING with a matching expected amount/currency snapshot; records receipt and completes order and delivery atomically, making driver AVAILABLE. No real cash collection is enabled by this test operation. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CashInput'
+              type: object
+              required:
+              - receivedAmount
+              properties:
+                receivedAmount:
+                  type: number
+                  minimum: 0
+                  description: Must equal the authoritative persisted expectedAmount
+              additionalProperties: false
       responses:
         '200':
-          description: Cash state updated
+          description: Successful actor-scoped result
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DeliveryResponse'
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '400':
+          description: Invalid request data
+        '404':
+          description: Resource not found or not assigned to the caller
         '409':
-          $ref: '#/components/responses/Conflict'
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/deliveries/{id}/cash-exception:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Record unpaid or partially paid synthetic cash
+      description: Internal session, DRIVER role, approved driver. Only CASH_PENDING/DUE. Amount must be below the expected amount and no more than two decimals. Creates an OPEN exception and leaves order DELIVERED and driver BUSY. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - receivedAmount
+              properties:
+                receivedAmount:
+                  type: number
+                  minimum: 0
+                  multipleOf: 0.01
+              additionalProperties: false
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '400':
+          description: Invalid request data
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /driver/deliveries/{id}/exception:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Report inability to complete own active delivery
+      description: Internal session, DRIVER role, approved driver. Creates an unresolved exception, revokes active delivery OTPs, and retains BUSY ownership; this is not a cancellation or reassignment endpoint. Administrative resolution remains blocked.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Assigned delivery ID
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - reason
+              properties:
+                reason:
+                  type: string
+                  enum:
+                  - UNABLE_TO_COMPLETE
+              additionalProperties: false
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - orderId
+                    - driverId
+                    - status
+                    - pickupAddress
+                    - dropoffAddress
+                    properties:
+                      id:
+                        type: string
+                      orderId:
+                        type: string
+                      driverId:
+                        anyOf:
+                        - type: string
+                        - type: 'null'
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      pickupAddress:
+                        type: string
+                      dropoffAddress:
+                        type: string
+                    additionalProperties: true
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '400':
+          description: Invalid request data
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+  /pharmacy-delivery/orders/{id}:
+    get:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Get assigned pharmacy order delivery status
+      description: Internal session, OWNER or PHARMACIST role, active assignment membership in the approved pharmacy. Returns only delivery ID and status or null, never the customer OTP or full driver records.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Order ID with active pharmacy assignment
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    anyOf:
+                    - type: object
+                      required:
+                      - id
+                      - status
+                      properties:
+                        id:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                          - NOT_STARTED
+                          - SEARCHING_FOR_DRIVER
+                          - DRIVER_ASSIGNED
+                          - GOING_TO_PHARMACY
+                          - ARRIVED_AT_PHARMACY
+                          - HANDOVER_PENDING
+                          - PICKED_UP
+                          - ON_THE_WAY
+                          - ARRIVING_SOON
+                          - OTP_PENDING
+                          - DELIVERED
+                          - CASH_PENDING
+                          - COMPLETED
+                          - EXCEPTION
+                      additionalProperties: false
+                    - type: 'null'
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+  /pharmacy-delivery/orders/{id}/dispatch:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Dispatch or retry searching for a driver
+      description: Internal session, OWNER or PHARMACIST role, active assignment membership in the approved pharmacy. Only READY_FOR_PICKUP with authoritative synthetic payment and pricing. Creates or reuses SEARCHING_FOR_DRIVER delivery and creates eligible expiring offers without duplicating live offers; zero offers is valid. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Order ID with active pharmacy assignment
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - status
+                    - offerCount
+                    properties:
+                      id:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                      offerCount:
+                        type: integer
+                        minimum: 0
+                    additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /pharmacy-delivery/orders/{id}/handover:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Confirm pharmacy handover
+      description: Internal session, OWNER or PHARMACIST role, active assignment membership in the approved pharmacy. Requires IN_DELIVERY order and ARRIVED_AT_PHARMACY delivery; moves to HANDOVER_PENDING before the driver can confirm pickup. Caller role is inferred from authenticated session, not a request body actor. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Order ID with active pharmacy assignment
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - id
+                    - status
+                    properties:
+                      id:
+                        type: string
+                      status:
+                        type: string
+                        enum:
+                        - NOT_STARTED
+                        - SEARCHING_FOR_DRIVER
+                        - DRIVER_ASSIGNED
+                        - GOING_TO_PHARMACY
+                        - ARRIVED_AT_PHARMACY
+                        - HANDOVER_PENDING
+                        - PICKED_UP
+                        - ON_THE_WAY
+                        - ARRIVING_SOON
+                        - OTP_PENDING
+                        - DELIVERED
+                        - CASH_PENDING
+                        - COMPLETED
+                        - EXCEPTION
+                    additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
+  /customer-delivery/orders/{id}:
+    get:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Track the customer's own order and delivery
+      description: Customer session, CUSTOMER role, order ownership is required. Order ID/status and last delivery status are scoped to owner. At most one most recent driver location during eligible en-route states; otherwise currentLocations is empty. No OTP, cash, or other customers' data.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Owned order ID
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - order
+                    - delivery
+                    properties:
+                      order:
+                        type: object
+                        required:
+                        - id
+                        - status
+                        properties:
+                          id:
+                            type: string
+                          status:
+                            type: string
+                        additionalProperties: false
+                      delivery:
+                        anyOf:
+                        - type: object
+                          required:
+                          - id
+                          - status
+                          - updatedAt
+                          - currentLocations
+                          properties:
+                            id:
+                              type: string
+                            status:
+                              type: string
+                              enum:
+                              - NOT_STARTED
+                              - SEARCHING_FOR_DRIVER
+                              - DRIVER_ASSIGNED
+                              - GOING_TO_PHARMACY
+                              - ARRIVED_AT_PHARMACY
+                              - HANDOVER_PENDING
+                              - PICKED_UP
+                              - ON_THE_WAY
+                              - ARRIVING_SOON
+                              - OTP_PENDING
+                              - DELIVERED
+                              - CASH_PENDING
+                              - COMPLETED
+                              - EXCEPTION
+                            updatedAt:
+                              type: string
+                              format: date-time
+                            currentLocations:
+                              type: array
+                              items:
+                                type: object
+                                required:
+                                - latitude
+                                - longitude
+                                - recordedAt
+                                properties:
+                                  latitude:
+                                    type: string
+                                    description: Decimal serialized as a string by Prisma
+                                  longitude:
+                                    type: string
+                                    description: Decimal serialized as a string by Prisma
+                                  recordedAt:
+                                    type: string
+                                    format: date-time
+                                additionalProperties: false
+                          additionalProperties: false
+                        - type: 'null'
+                    additionalProperties: false
+                additionalProperties: false
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+  /customer-delivery/deliveries/{id}/otp:
+    post:
+      tags:
+      - Deliveries
+      security:
+      - bearerAuth: []
+      summary: Issue a private handoff code for own delivery
+      description: Customer session, CUSTOMER role, order ownership is required. Only OTP_PENDING. Latest issued code valid six minutes; prior active codes are revoked. Maximum three issues per 15 minutes. Code is returned only to enrolled owner, with no-store header; no external message is sent. Real fulfillment is disabled until provider and settlement policy are verified. Only synthetic tests on marked loopback databases can advance this workflow.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: Owned delivery ID
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful actor-scoped result
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - success
+                - data
+                properties:
+                  success:
+                    type: boolean
+                    const: true
+                  data:
+                    type: object
+                    required:
+                    - otp
+                    - expiresAt
+                    properties:
+                      otp:
+                        type: string
+                        pattern: ^[0-9]{6}$
+                      expiresAt:
+                        type: string
+                        format: date-time
+                    additionalProperties: false
+                additionalProperties: false
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+        '401':
+          description: Missing, invalid, revoked, or expired session
+        '403':
+          description: Role or approval requirements not met
+        '404':
+          description: Resource not found or not assigned to the caller
+        '409':
+          description: Invalid state, pricing, availability or concurrent transition
+        '429':
+          description: OTP issue rate limit exceeded
+        '503':
+          description: 'PAYMENT_SETTLEMENT_UNVERIFIED: real fulfillment and settlement are disabled; only verified marked loopback test databases permit synthetic workflows.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - code
+                - message
+                properties:
+                  code:
+                    type: string
+                    enum:
+                    - PAYMENT_SETTLEMENT_UNVERIFIED
+                  message:
+                    type: string
+                additionalProperties: false
 
   /consultations:
     get:
