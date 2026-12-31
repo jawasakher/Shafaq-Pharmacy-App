@@ -65,6 +65,14 @@ export class OrdersController {
         return this.ordersService.getSubmissionStatus(request.user.id, key);
     }
 
+    @Post('submission-abandon')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
+    abandonSubmission(@Req() request: AuthenticatedRequest, @Headers('idempotency-key') key?: string) {
+        return this.ordersService.abandonSubmission(request.user.id, key);
+    }
+
     @Get(':orderId')
     @UseGuards(CustomerIdentityGuard, RolesGuard)
     @Roles('CUSTOMER')

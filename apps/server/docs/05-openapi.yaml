@@ -247,6 +247,14 @@ paths:
         the source of current pharmacy responsibility. Current responsibility
         is resolved from the single ACTIVE PharmacyAssignment.
         One order is fulfilled by one responsible pharmacy at a time.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
+          description: Customer-scoped unique submission key. Reuse an identical payload for an uncertain retry.
       requestBody:
         required: true
         content:
@@ -262,6 +270,50 @@ paths:
                 $ref: '#/components/schemas/OrderResponse'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /orders/submission-status:
+    post:
+      tags: [Orders]
+      summary: Look up a previous customer submission without creating an order
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Existing order receipt for the authenticated customer
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /orders/submission-abandon:
+    post:
+      tags: [Orders]
+      summary: Safely resolve an unused submission key
+      description: Atomically returns SUBMITTED and orderId if an order already exists, or ABANDONED and reserves the unused key permanently. Never cancels an existing order.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Submission already existed or unused key was reserved against delayed requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome]
+                properties:
+                  outcome:
+                    type: string
+                    enum: [SUBMITTED, ABANDONED]
+                  orderId:
+                    type: string
+        '400':
+          description: Invalid key
 
   /orders/{orderId}:
     parameters:

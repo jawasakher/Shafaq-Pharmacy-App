@@ -202,6 +202,7 @@ model User {
   addresses           Address[]
   sessions            AuthSession[]
   orders              Order[]
+  abandonedOrderSubmissions OrderSubmissionAbandonment[]
 
   prescriptionVersionsUploaded PrescriptionVersion[] @relation("PrescriptionVersionUploader")
   prescriptionVersionsReviewed PrescriptionVersion[] @relation("PrescriptionVersionReviewer")
@@ -392,6 +393,16 @@ model Order {
   @@index([customerId, createdAt])
   @@index([pharmacyId, status])
   @@index([status, createdAt])
+}
+
+// A reconciled, abandoned key must never be accepted by a delayed submission.
+model OrderSubmissionAbandonment {
+  customerId     String
+  customer       User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  idempotencyKey String   @db.VarChar(128)
+  abandonedAt    DateTime @default(now())
+
+  @@id([customerId, idempotencyKey])
 }
 
 model OrderItem {

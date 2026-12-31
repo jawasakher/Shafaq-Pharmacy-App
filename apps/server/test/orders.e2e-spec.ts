@@ -223,6 +223,40 @@ describe('Orders API (e2e)', () => {
             .set('Authorization', `Bearer ${customer.token}`).expect(200);
     });
 
+    it('atomically reconciles abandoned submissions, including a late POST and independent customers', async () => {
+        const customer = await authenticateCustomer();
+        const other = await authenticateCustomer();
+        const pharmacy = await createPharmacy('APPROVED','OPEN');
+        const payload = { pharmacyId: pharmacy.id, deliveryAddress: 'Synthetic address',
+            deliveryLatitude: '35.5200000', deliveryLongitude: '35.7800000',
+            items: [{ medicineName: 'Synthetic medicine', quantity: 1 }] };
+        const submit = (key: string, token = customer.token) => request(app.getHttpServer())
+            .post('/api/v1/orders').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(payload);
+        const abandon = (key: string, token = customer.token) => request(app.getHttpServer())
+            .post('/api/v1/orders/submission-abandon').set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key);
+        const key = randomUUID();
+        expect((await abandon(key).expect(200)).body.outcome).toBe('ABANDONED');
+        expect((await abandon(key).expect(200)).body.outcome).toBe('ABANDONED');
+        await submit(key).expect(409);
+        const foreign = await submit(key, other.token).expect(201);
+        createdOrderIds.add(foreign.body.id);
+        expect((await abandon(key, other.token).expect(200)).body).toMatchObject({outcome:'SUBMITTED',orderId:foreign.body.id});
+        expect(await prisma.order.count({where:{customerId:customer.userId}})).toBe(0);
+        const racingKey = randomUUID();
+        const [created, abandoned] = await Promise.all([submit(racingKey), abandon(racingKey)]);
+        if (created.body.id) createdOrderIds.add(created.body.id);
+        expect(abandoned.status).toBe(200);
+        if (created.status === 201) {
+            expect(abandoned.body).toMatchObject({outcome:'SUBMITTED',orderId:created.body.id});
+            expect((await submit(racingKey).expect(201)).body.id).toBe(created.body.id);
+        } else {
+            expect(created.status).toBe(409);
+            expect(abandoned.body.outcome).toBe('ABANDONED');
+            await submit(racingKey).expect(409);
+        }
+        expect(await prisma.order.count({where:{customerId:customer.userId,idempotencyKey:racingKey}})).toBe(created.status===201 ? 1 : 0);
+    });
+
     it('blocks pharmacy intake until a required prescription is uploaded', async () => {
         const customer = await authenticateCustomer();
         const pharmacy = await createPharmacy('APPROVED', 'OPEN');
@@ -269,6 +303,18 @@ describe('Orders API (e2e)', () => {
             .post(`/api/v1/orders/${orderId}/${action}`).set('Authorization', `Bearer ${token}`);
         await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${response.body.assignments[0].id}/accept`)
             .set('Authorization', `Bearer ${pharmacyToken}`).expect(200);
+        for (const invalidPrice of [1.005, 10000000000]) {
+            await pharmacyPost('quote').send({ items: [{
+                orderItemId: response.body.items[0].id, available: true, unitPrice: invalidPrice,
+            }] }).expect(400);
+            expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('PHARMACY_REVIEWING');
+            expect((await prisma.orderItem.findUniqueOrThrow({where:{id:response.body.items[0].id}})).status).toBe('PENDING');
+        }
+        vi.stubEnv('SHAFAQ_PRICING_BASE_FEE','NaN');
+        await pharmacyPost('quote').send({ items: [{
+            orderItemId: response.body.items[0].id, available: true, unitPrice: 50,
+        }] }).expect(503);
+        vi.stubEnv('SHAFAQ_PRICING_BASE_FEE','100');
         const quote = await pharmacyPost('quote').send({ items: [{
             orderItemId: response.body.items[0].id, available: true, unitPrice: 50,
         }] }).expect(200);
@@ -277,6 +323,11 @@ describe('Orders API (e2e)', () => {
             .post(`/api/v1/orders/${orderId}/price-response`).set('Authorization', `Bearer ${token}`)
             .send({ decision: 'ACCEPT' });
         await priceResponse(stranger.token).expect(404);
+        // Corruption of the stored totals cannot be accepted as a sealed quote.
+        await prisma.order.update({where:{id:orderId},data:{totalAmount:0}});
+        await priceResponse(customer.token).expect(409);
+        expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('CUSTOMER_CONFIRMATION_PENDING');
+        await prisma.order.update({where:{id:orderId},data:{totalAmount:quote.body.totalAmount}});
         await priceResponse(customer.token).expect(200);
         await priceResponse(customer.token).expect(409);
         await pharmacyPost('prepare').expect(409);
@@ -290,6 +341,13 @@ describe('Orders API (e2e)', () => {
             await pharmacyPost('prepare').expect(409);
             await prisma.payment.update({ where: { id: payment.id }, data: { amount: quote.body.totalAmount } });
             await pharmacyPost('prepare', outsiderToken).expect(400);
+            // Even a historical PAID row cannot authorize production settlement.
+            vi.stubEnv('NODE_ENV','production');
+            try {
+                const disabled = await pharmacyPost('prepare').expect(503);
+                expect(disabled.body.code).toBe('PAYMENT_SETTLEMENT_UNVERIFIED');
+                expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('PAID');
+            } finally { vi.stubEnv('NODE_ENV','test'); }
             const prep = await pharmacyPost('prepare').expect(200);
             expect(prep.body.status).toBe('PHARMACY_PREPARING');
             const races = await Promise.all([pharmacyPost('ready'), pharmacyPost('ready')]);
@@ -1117,6 +1175,8 @@ describe('Orders API (e2e)', () => {
             .expect(201);
 
         expect(response.body.status).toBe('NO_PHARMACY_AVAILABLE');
+        expect(await prisma.pharmacyAssignment.count({where:{orderId,status:'ACTIVE'}})).toBe(0);
+        expect((await prisma.pharmacyAssignment.findUniqueOrThrow({where:{id:assignmentId}})).status).toBe('CANCELLED');
 
         const history = await prisma.orderStateHistory.findMany({
             where: { orderId },
@@ -1200,7 +1260,7 @@ describe('Orders API (e2e)', () => {
 
         const nextOffer = await prisma.pharmacyAssignment.findFirst({
             where: { orderId, status: 'OFFERED' },
-            select: { pharmacyId: true, status: true, expiredAt: true },
+            select: { id: true, pharmacyId: true, status: true, expiredAt: true },
         });
 
         expect(nextOffer).toMatchObject({
@@ -1208,6 +1268,13 @@ describe('Orders API (e2e)', () => {
             status: 'OFFERED',
         });
         expect(nextOffer?.expiredAt).not.toBeNull();
+        await prisma.pharmacyAssignment.update({where:{id:nextOffer!.id}, data:{expiredAt:new Date(Date.now()-1000)}});
+        await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${nextOffer!.id}/reject`)
+            .set('Authorization', `Bearer ${await createInternalToken(secondOwner.id)}`).expect(409);
+        const expired = await prisma.pharmacyAssignment.findUniqueOrThrow({where:{id:nextOffer!.id}});
+        expect(expired.status).toBe('EXPIRED');
+        expect(expired.rejectedAt).toBeNull();
+        expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('NO_PHARMACY_AVAILABLE');
     });
 
     it('allows only one pharmacy to win concurrent transfer acceptance', async () => {
