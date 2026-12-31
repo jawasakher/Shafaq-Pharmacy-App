@@ -1,8 +1,8 @@
 
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import * as Location from 'expo-location';
-import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
@@ -10,6 +10,7 @@ import { ThemedView } from '@/components/themed-view';
 import { readAccountRecord, writeAccountRecord } from '@/lib/account-storage';
 import { useOrderDraft } from '@/lib/order-draft';
 import type { PrivacyPreferences } from '@/lib/notifications';
+import { listAddresses, type Address, addressTypeLabels } from '@/services/addresses';
 
 export default function DeliveryLocationScreen() {
     const [loading, setLoading] = useState(false);
@@ -17,12 +18,27 @@ export default function DeliveryLocationScreen() {
     const [latitudeText, setLatitudeText] = useState('');
     const [longitudeText, setLongitudeText] = useState('');
     const draft = useOrderDraft();
+    const [savedAddresses,setSavedAddresses]=useState<Address[]>([]);
+    const [savedError,setSavedError]=useState(false);
+    useFocusEffect(useCallback(()=>{
+        let active=true;setSavedError(false);
+        void listAddresses().then(items=>{if(active)setSavedAddresses(items);})
+            .catch(()=>{if(active){setSavedAddresses([]);setSavedError(true);}});
+        return()=>{active=false;setSavedAddresses([]);};
+    },[]));
+    const selectSaved=(item:Address)=>{
+        if(draft.isRestoring||draft.restoreFailed||loading)return;
+        draft.setDeliveryAddress(item.address);
+        draft.setLocation({latitude:String(item.latitude),longitude:String(item.longitude)});
+        router.push('/pharmacies');
+    };
     const proceed = (latitude:string, longitude:string) => {
-        if (draft.isRestoring) return;
+        if (draft.isRestoring || draft.restoreFailed) return;
         if (!latitude.trim() || !longitude.trim() || !Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude)) || Math.abs(Number(latitude)) > 90 || Math.abs(Number(longitude)) > 180) {
             Alert.alert('موقع غير صالح', 'أدخلي إحداثيات موقع التسليم الفعلية'); return;
         }
         // Do not put private location coordinates in browser history or route URLs.
+        draft.setDeliveryAddress('');
         draft.setLocation({latitude: latitude.trim(), longitude: longitude.trim()});
         router.push('/pharmacies');
     };
@@ -58,7 +74,7 @@ export default function DeliveryLocationScreen() {
     return (
         <ThemedView style={styles.container}>
             <SafeAreaView style={styles.safeArea}>
-                <View style={styles.content}>
+                <ScrollView contentContainerStyle={styles.content}>
 
                     <View style={styles.header}>
                         <ThemedText style={styles.eyebrow}>
@@ -74,6 +90,15 @@ export default function DeliveryLocationScreen() {
                         </ThemedText>
                     </View>
 
+                    {!!savedAddresses.length&&<View style={{gap:8}}>
+                        <ThemedText style={{textAlign:'right',fontWeight:'700'}}>اختاري عنواناً مسجلاً إن رغبت</ThemedText>
+                        {savedAddresses.map(item=><Pressable key={item.id} disabled={loading||draft.isRestoring} onPress={()=>selectSaved(item)}
+                            style={{padding:12,borderColor:'#9DDFE9',borderWidth:1,borderRadius:12}}>
+                            <ThemedText style={{textAlign:'right'}}>{item.label||addressTypeLabels[item.type]}{item.isDefault?' • افتراضي':''}</ThemedText>
+                            <ThemedText style={{textAlign:'right'}}>{item.address}</ThemedText>
+                        </Pressable>)}
+                    </View>}
+                    {savedError&&<ThemedText>تعذر تحميل العناوين المسجلة يمكنك تحديد موقع التسليم يدوياً</ThemedText>}
                     <View style={styles.locationCard}>
                         <View style={styles.icon}>
                             <ThemedText style={styles.iconText}>
@@ -110,7 +135,7 @@ export default function DeliveryLocationScreen() {
                     <Pressable onPress={() => setManual(!manual)} disabled={loading} style={{padding:18}}><ThemedText style={{textAlign:'center',color:'#16485C'}}>إدخال الموقع يدوياً</ThemedText></Pressable>
                     {manual && <View style={{gap:10}}><ThemedText>انسخي إحداثيات موقع التسليم من الخريطة واكتبي العنوان في مرحلة المراجعة</ThemedText><TextInput value={latitudeText} onChangeText={setLatitudeText} placeholder="خط العرض" style={{borderWidth:1,borderColor:'#9DDFE9',padding:12,borderRadius:12}}/><TextInput value={longitudeText} onChangeText={setLongitudeText} placeholder="خط الطول" style={{borderWidth:1,borderColor:'#9DDFE9',padding:12,borderRadius:12}}/><Pressable style={styles.button} onPress={() => proceed(latitudeText,longitudeText)}><ThemedText style={styles.buttonText}>متابعة الموقع المحدد</ThemedText></Pressable></View>}
 
-                </View>
+                </ScrollView>
             </SafeAreaView>
         </ThemedView>
     );

@@ -1,272 +1,55 @@
-import { readAccountRecord, type SavedAddress } from '@/lib/account-storage';
-import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import {
-    ActivityIndicator,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
-} from 'react-native';
+import { router,useFocusEffect } from 'expo-router';
+import { useCallback,useRef,useState } from 'react';
+import { Pressable,RefreshControl,ScrollView,StyleSheet,Text,View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { listAddresses,deleteAddress,addressTypeLabels,type Address } from '@/services/addresses';
 
 export default function AddressesScreen() {
-    const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
-    const [loading, setLoading] = useState(true);
-
-    const loadAddress = useCallback(async () => {
-        try {
-            setLoading(true);
-
-            setSavedAddress(await readAccountRecord<SavedAddress>('address'));
-        } catch (error) {
-            setSavedAddress(null);
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
-    useFocusEffect(
-        useCallback(() => {
-            loadAddress();
-        }, [loadAddress]),
-    );
-
-    const handleAddAddress = () => {
-        router.push('/add-address');
-    };
-
-    return (
-        <View style={styles.container}>
-            <View style={styles.content}>
-                <TouchableOpacity
-                    style={styles.backButton}
-                    onPress={() => router.back()}
-                    activeOpacity={0.7}
-                >
-                    <Text style={styles.backText}>‹</Text>
-                </TouchableOpacity>
-
-                <Text style={styles.title}>عناويني</Text>
-
-                <Text style={styles.subtitle}>
-                    إدارة عناوين التوصيل الخاصة بك
-                </Text>
-
-                {loading ? (
-                    <View style={styles.loadingContainer}>
-                        <ActivityIndicator size="small" color="#45B8CC" />
-                    </View>
-                ) : savedAddress ? (
-                    <View style={styles.addressCard}>
-                        <View style={styles.locationIcon}>
-                            <Text style={styles.locationText}>⌖</Text>
-                        </View>
-
-                        <View style={styles.addressContent}>
-                            <Text style={styles.addressTitle}>عنوان التوصيل</Text>
-
-                            <Text style={styles.addressText}>
-                                {savedAddress.address}
-                            </Text>
-
-                            {savedAddress.details ? (
-                                <Text style={styles.detailsText}>
-                                    {savedAddress.details}
-                                </Text>
-                            ) : null}
-                        </View>
-                    </View>
-                ) : (
-                    <View style={styles.emptyCard}>
-                        <View style={styles.locationIcon}>
-                            <Text style={styles.locationText}>⌖</Text>
-                        </View>
-
-                        <Text style={styles.emptyTitle}>موقعي الحالي</Text>
-
-                        <Text style={styles.emptyText}>
-                            لم تتم إضافة عنوان بعد
-                        </Text>
-                    </View>
-                )}
-
-                <TouchableOpacity
-                    style={styles.addButton}
-                    activeOpacity={0.8}
-                    onPress={handleAddAddress}
-                >
-                    <Text style={styles.addText}>إضافة عنوان جديد</Text>
-                </TouchableOpacity>
-
-                <View style={styles.infoCard}>
-                    <Text style={styles.infoTitle}>ملاحظة</Text>
-
-                    <Text style={styles.infoText}>
-                        يمكنك إضافة عنوان التوصيل الخاص بك لاستخدامه عند طلب الأدوية
-                    </Text>
-                </View>
-            </View>
-        </View>
-    );
+  const [addresses,setAddresses]=useState<Address[]>([]);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [confirm,setConfirm]=useState<string>();
+  const [busy,setBusy]=useState(false);
+  const requestId=useRef(0);
+  const inFlight=useRef(false);
+  const load=useCallback(async()=>{
+    const id=++requestId.current;setLoading(true);setError('');
+    try {const result=await listAddresses();if(requestId.current===id)setAddresses(result);}
+    catch {if(requestId.current===id){setAddresses([]);setError('تعذر تحميل عناوينك تحققي من الاتصال');}}
+    finally{if(requestId.current===id)setLoading(false);}
+  },[]);
+  useFocusEffect(useCallback(()=>{void load();return()=>{++requestId.current;setAddresses([]);setConfirm(undefined);};},[load]));
+  const remove=async(id:string)=>{
+    if(inFlight.current||confirm!==id)return;inFlight.current=true;setBusy(true);setError('');
+    try{await deleteAddress(id);setConfirm(undefined);await load();}
+    catch{setError('تعذر تأكيد حذف العنوان حدّثي القائمة للتحقق من حالته');}
+    finally{inFlight.current=false;setBusy(false);}
+  };
+  return <SafeAreaView style={styles.container}>
+    <ScrollView contentContainerStyle={styles.content} refreshControl={<RefreshControl refreshing={loading} onRefresh={load}/>}>
+      <Pressable onPress={()=>router.back()}><Text style={styles.link}>العودة</Text></Pressable>
+      <Text style={styles.title}>عناويني</Text>
+      <Text style={styles.body}>إدارة عناوين التوصيل المسجلة</Text>
+      {!!error&&<Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+      {!loading&&!error&&!addresses.length&&<Text style={styles.body}>لا توجد عناوين مسجلة</Text>}
+      {addresses.map(item=><View key={item.id} style={styles.card}>
+        <Text style={styles.titleSmall}>{item.label||addressTypeLabels[item.type]}{item.isDefault?' • افتراضي':''}</Text>
+        <Text style={styles.body}>{item.address}</Text>
+        <Pressable disabled={busy} onPress={()=>router.push({pathname:'/add-address',params:{addressId:item.id}})}><Text style={styles.link}>تعديل العنوان</Text></Pressable>
+        {confirm===item.id?<View style={styles.card}>
+          <Text style={styles.error}>هل تريدين حذف هذا العنوان؟</Text>
+          <Pressable disabled={busy} onPress={()=>void remove(item.id)}><Text style={styles.error}>تأكيد الحذف</Text></Pressable>
+          <Pressable disabled={busy} onPress={()=>setConfirm(undefined)}><Text style={styles.link}>إلغاء</Text></Pressable>
+        </View>:<Pressable disabled={busy} onPress={()=>setConfirm(item.id)}><Text style={styles.error}>حذف العنوان</Text></Pressable>}
+      </View>)}
+      <Pressable disabled={busy} onPress={()=>router.push('/add-address')} style={styles.button}><Text style={styles.buttonText}>إضافة عنوان جديد</Text></Pressable>
+    </ScrollView>
+  </SafeAreaView>;
 }
-
-const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: '#F1FBFD',
-    },
-
-    content: {
-        flex: 1,
-        paddingHorizontal: 20,
-        paddingTop: 55,
-    },
-
-    backButton: {
-        width: 44,
-        height: 44,
-        borderRadius: 14,
-        backgroundColor: '#FFFFFF',
-        justifyContent: 'center',
-        alignItems: 'center',
-        alignSelf: 'flex-start',
-    },
-
-    backText: {
-        fontSize: 30,
-        lineHeight: 32,
-        color: '#45B8CC',
-    },
-
-    title: {
-        marginTop: 22,
-        fontSize: 28,
-        fontWeight: '800',
-        color: '#58A6B3',
-        textAlign: 'right',
-    },
-
-    subtitle: {
-        marginTop: 7,
-        fontSize: 14,
-        color: '#7EA7AF',
-        textAlign: 'right',
-    },
-
-    loadingContainer: {
-        marginTop: 25,
-        height: 150,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-
-    addressCard: {
-        marginTop: 25,
-        padding: 18,
-        borderRadius: 22,
-        backgroundColor: '#FFFFFF',
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-    },
-
-    emptyCard: {
-        marginTop: 25,
-        padding: 24,
-        borderRadius: 22,
-        backgroundColor: '#FFFFFF',
-        alignItems: 'center',
-    },
-
-    locationIcon: {
-        width: 48,
-        height: 48,
-        borderRadius: 16,
-        backgroundColor: '#D7F3F7',
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-
-    locationText: {
-        fontSize: 25,
-        color: '#45B8CC',
-    },
-
-    addressContent: {
-        flex: 1,
-        marginLeft: 14,
-        alignItems: 'flex-end',
-    },
-
-    addressTitle: {
-        fontSize: 15,
-        fontWeight: '800',
-        color: '#58A6B3',
-        textAlign: 'right',
-    },
-
-    addressText: {
-        marginTop: 7,
-        fontSize: 14,
-        lineHeight: 21,
-        color: '#5F929C',
-        textAlign: 'right',
-    },
-
-    detailsText: {
-        marginTop: 5,
-        fontSize: 13,
-        lineHeight: 20,
-        color: '#83AAB2',
-        textAlign: 'right',
-    },
-
-    emptyTitle: {
-        marginTop: 14,
-        fontSize: 16,
-        fontWeight: '800',
-        color: '#58A6B3',
-    },
-
-    emptyText: {
-        marginTop: 6,
-        fontSize: 13,
-        color: '#83AAB2',
-    },
-
-    addButton: {
-        height: 55,
-        marginTop: 20,
-        borderRadius: 18,
-        backgroundColor: '#45B8CC',
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-
-    addText: {
-        fontSize: 16,
-        fontWeight: '800',
-        color: '#FFFFFF',
-    },
-
-    infoCard: {
-        marginTop: 18,
-        padding: 18,
-        borderRadius: 20,
-        backgroundColor: '#D7F3F7',
-    },
-
-    infoTitle: {
-        fontSize: 14,
-        fontWeight: '800',
-        color: '#58A6B3',
-        textAlign: 'right',
-    },
-
-    infoText: {
-        marginTop: 7,
-        fontSize: 13,
-        lineHeight: 21,
-        color: '#6899A3',
-        textAlign: 'right',
-    },
+const styles=StyleSheet.create({
+  container:{flex:1,backgroundColor:'#F1FBFD'},content:{padding:22,gap:16,paddingBottom:36},
+  title:{fontSize:26,fontWeight:'800',color:'#16485C',textAlign:'right'},titleSmall:{fontSize:17,fontWeight:'700',color:'#16485C',textAlign:'right'},
+  body:{fontSize:15,color:'#16485C',textAlign:'right'},link:{fontSize:15,color:'#087EA4',fontWeight:'700',textAlign:'right'},error:{color:'#B91C1C',textAlign:'right'},
+  card:{padding:18,gap:12,borderRadius:18,backgroundColor:'white',borderWidth:1,borderColor:'#BDE8EF'},
+  button:{backgroundColor:'#087EA4',borderRadius:12,padding:14,alignItems:'center'},buttonText:{color:'white',fontWeight:'700'},
 });
