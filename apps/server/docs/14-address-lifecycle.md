@@ -1,0 +1,7 @@
+# Saved customer addresses
+
+Implements the documented own-address CRUD routes `GET/POST /api/v1/addresses`, `PATCH/DELETE /api/v1/addresses/:addressId`. Authentication uses the existing general identity guard; every action scopes the record to the authenticated user, including authenticated internal roles permitted by the permission matrix. No arbitrary admin cross-user address API is exposed here. Foreign IDs return 404.
+
+Validate AddressType, optional label ≤100 characters, nonempty address ≤500, finite numeric latitude [-90,90] and longitude [-180,180], and optional boolean default flag. Never substitute arbitrary coordinates. The forward-only migration adds missing `isDefault` flag from ERD §3/OpenAPI, preserving all old records and adding a partial unique index on userId for defaults. Per-user row lock serializes changes so a default never overwrites another account's preference. Existing coordinates are retained; no local device address migration. 
+
+The app now lists/adds/edits/deletes authenticated server addresses, with explicit confirmation for deletion and user-provided coordinates (typed actual values or allowed location permission). Home shows the actual saved default or most recent existing address. In order delivery step a saved address is used only when explicitly selected; location is passed in the secure in-memory/native draft, never in the route URL. No location sharing or provider request occurs automatically from an existing address.
