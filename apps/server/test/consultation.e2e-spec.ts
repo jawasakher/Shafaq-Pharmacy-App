@@ -380,4 +380,32 @@ describe('Consultation lifecycle and confidentiality (e2e)', () => {
       content: 'Synthetic after complete',
     }).expect(409);
   });
+  it('fails closed without disclosing clinical text on database outage', async () => {
+    const { access } = await customerLogin();
+    const secretSynthetic = 'Synthetic confidential database error detail';
+    const spy = vi
+      .spyOn(prisma, '$transaction')
+      .mockRejectedValueOnce(new Error(secretSynthetic));
+    try {
+      await get('/consultations', access)
+        .expect(503)
+        .expect(({ body }) => {
+          expect(JSON.stringify(body)).not.toContain(secretSynthetic);
+        });
+    } finally {
+      spy.mockRestore();
+    }
+    const mutation = vi
+      .spyOn(prisma, '$transaction')
+      .mockRejectedValueOnce(new Error(secretSynthetic));
+    try {
+      await post('/consultations', access, syntheticPayload)
+        .expect(503)
+        .expect(({ body }) => {
+          expect(JSON.stringify(body)).not.toContain(secretSynthetic);
+        });
+    } finally {
+      mutation.mockRestore();
+    }
+  });
 });
