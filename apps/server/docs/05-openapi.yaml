@@ -271,14 +271,20 @@ paths:
     get:
       tags: [Pharmacies]
       security: []
-      summary: Get a pharmacy
+      summary: Get public metadata for an approved pharmacy
+      description: Approved closed pharmacies remain visible by known identifier to prevent stale drafts from submitting; all unapproved states return 404.
       responses:
         '200':
           description: Pharmacy
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    $ref: '#/components/schemas/Pharmacy'
         '404':
           $ref: '#/components/responses/NotFound'
 

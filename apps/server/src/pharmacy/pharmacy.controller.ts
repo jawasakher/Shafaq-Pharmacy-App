@@ -5,6 +5,7 @@ import {
     Controller,
     Get,
     Post,
+    Param,
     Req,
     UseGuards,
 } from '@nestjs/common';
@@ -34,6 +35,11 @@ export class PharmacyController {
     @Roles('OWNER', 'PHARMACIST')
     async myMemberships(@Req() request: { user: { id: string; role: string } }) {
         return { success: true, data: await this.pharmacyService.listMyMemberships(request.user.id, request.user.role) };
+    }
+
+    @Get(':pharmacyId')
+    async publicDetails(@Param('pharmacyId') pharmacyId: string) {
+        return { success: true, data: await this.pharmacyService.findPublicById(pharmacyId) };
     }
 
     @UseGuards(InternalIdentityGuard, RolesGuard)

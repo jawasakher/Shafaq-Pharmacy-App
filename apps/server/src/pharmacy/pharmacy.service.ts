@@ -50,6 +50,17 @@ export class PharmacyService {
         }
     }
 
+    /** Public detail for a known approved pharmacy. CLOSED remains visible to a
+     * stale draft so the client can refuse new orders; non-approved rows are hidden. */
+    async findPublicById(pharmacyId: string) {
+        let pharmacy;
+        try {
+            pharmacy = await this.prisma.pharmacy.findFirst({ where: { id: pharmacyId, approvalStatus: 'APPROVED' }, select: { id: true, name: true, phone: true, address: true, latitude: true, longitude: true, approvalStatus: true, operationalStatus: true } });
+        } catch { throw new ServiceUnavailableException('Pharmacy directory unavailable'); }
+        if (!pharmacy) throw new NotFoundException('Pharmacy not found');
+        return pharmacy;
+    }
+
     async listMyMemberships(userId: string, role: string) {
         if (role !== 'OWNER' && role !== 'PHARMACIST') return [];
         return this.prisma.pharmacyMember.findMany({

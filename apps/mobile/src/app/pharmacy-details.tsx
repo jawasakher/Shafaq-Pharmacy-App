@@ -1,5 +1,7 @@
 
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { apiRequest } from '@/services/api-client';
 import {
     Pressable,
     ScrollView,
@@ -11,7 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
-import { useOrderDraft } from '@/lib/order-draft';
+import { useOrderDraft, type OrderPharmacy } from '@/lib/order-draft';
 
 export default function PharmacyDetailsScreen() {
     const params = useLocalSearchParams<{
@@ -20,20 +22,34 @@ export default function PharmacyDetailsScreen() {
         longitude?: string;
     }>();
 
-    const pharmacyId = params.pharmacyId;
-    const { pharmacy: selectedPharmacy, location } = useOrderDraft();
+    const pharmacyId = typeof params.pharmacyId === 'string' ? params.pharmacyId : undefined;
+    const { setPharmacy, location, medicines, prescriptionAsset, prescriptionExpected, isRestoring } = useOrderDraft();
     const latitude = location?.latitude;
     const longitude = location?.longitude;
-    const pharmacy = selectedPharmacy?.id === pharmacyId ? selectedPharmacy : undefined;
+    const [detail, setDetail] = useState<{id:string;pharmacy:OrderPharmacy}|null>(null);
+    const [loading,setLoading] = useState(true);
+    const [error,setError] = useState(false);
+    const [reload,setReload] = useState(0);
+    useFocusEffect(useCallback(()=>{
+        const controller=new AbortController();setDetail(null);setLoading(true);setError(false);
+        if(!pharmacyId){setLoading(false);setError(true);return ()=>controller.abort();}
+        apiRequest<{success:boolean;data:OrderPharmacy&{address:string|null;approvalStatus:string}}>(`/pharmacies/${encodeURIComponent(pharmacyId)}`,{signal:controller.signal,anonymous:true}).then(response=>{
+            if(!response.success||response.data.id!==pharmacyId||response.data.approvalStatus!=='APPROVED')throw Error('Unavailable pharmacy');
+            if(!controller.signal.aborted)setDetail({id:pharmacyId,pharmacy:{id:response.data.id,name:response.data.name,address:response.data.address??'',operationalStatus:response.data.operationalStatus}});
+        }).catch(()=>{if(!controller.signal.aborted)setError(true);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
+        return()=>{controller.abort();setDetail(null);};
+    },[pharmacyId,reload]));
+    const pharmacy = detail && detail.id===pharmacyId ? detail.pharmacy : undefined;
 
     const hasLocation =
         Boolean(latitude) && Boolean(longitude);
 
     const handleSelectPharmacy = () => {
-        if (!pharmacy || pharmacy.operationalStatus !== 'OPEN') {
+        if (!pharmacy || pharmacy.operationalStatus !== 'OPEN' || isRestoring) {
             return;
         }
 
+        setPharmacy(pharmacy);
         router.push({
             pathname: '/order-review',
             params: {
@@ -48,13 +64,14 @@ export default function PharmacyDetailsScreen() {
                 <SafeAreaView style={styles.safeArea}>
                     <View style={styles.errorContainer}>
                         <ThemedText style={styles.errorTitle}>
-                            تعذر العثور على الصيدلية
+                            {loading ? 'جارٍ تحميل تفاصيل الصيدلية' : 'تعذر تحميل الصيدلية'}
                         </ThemedText>
 
                         <ThemedText style={styles.errorText}>
-                            يرجى العودة واختيار الصيدلية من القائمة
+                            {loading ? 'يرجى الانتظار' : 'قد تكون الصيدلية غير متاحة تحقق من الاتصال أو اختر صيدلية أخرى'}
                         </ThemedText>
 
+                        {error && <Pressable onPress={()=>setReload(v=>v+1)} style={styles.errorButton}><ThemedText style={styles.errorButtonText}>إعادة المحاولة</ThemedText></Pressable>}
                         <Pressable
                             onPress={() => router.back()}
                             style={styles.errorButton}
@@ -171,7 +188,7 @@ export default function PharmacyDetailsScreen() {
                             </View>
 
                             <ThemedText style={styles.addressText}>
-                                {pharmacy.address}
+                                {pharmacy.address || 'العنوان غير متوفر'}
                             </ThemedText>
                         </View>
                     </View>
@@ -208,7 +225,7 @@ export default function PharmacyDetailsScreen() {
                                 </ThemedText>
 
                                 <ThemedText style={styles.orderValue}>
-                                    سيتم عرضها هنا
+                                    {medicines.length ? medicines.join('، ') : 'لا توجد أدوية يدوية'}
                                 </ThemedText>
                             </View>
 
@@ -220,14 +237,14 @@ export default function PharmacyDetailsScreen() {
                                 </ThemedText>
 
                                 <ThemedText style={styles.orderValue}>
-                                    حسب الوصفة المرفقة
+                                    {prescriptionAsset ? 'وصفة مرفقة' : prescriptionExpected ? 'تحتاج إعادة اختيار الوصفة' : 'لا توجد وصفة'}
                                 </ThemedText>
                             </View>
                         </View>
                     </View>
 
                     <Pressable
-                        disabled={pharmacy.operationalStatus !== 'OPEN'}
+                        disabled={pharmacy.operationalStatus !== 'OPEN' || isRestoring}
                         onPress={handleSelectPharmacy}
                         style={({ pressed }) => [
                             styles.button,

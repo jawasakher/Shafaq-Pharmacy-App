@@ -357,4 +357,59 @@ describe('Final administration and MFA acceptance', () => {
       }),
     ).toBe(3);
   });
+  it('returns only approved public pharmacy details with current operational status and no hidden fields', async () => {
+    const fixtures = await Promise.all(
+      (['APPROVED', 'PENDING_APPROVAL', 'REJECTED', 'SUSPENDED'] as const).map(
+        (approvalStatus) =>
+          prisma.pharmacy.create({
+            data: {
+              name: `Synthetic ${approvalStatus}`,
+              address: 'Synthetic address',
+              latitude: 0,
+              longitude: 0,
+              approvalStatus,
+              operationalStatus: 'CLOSED',
+            },
+          }),
+      ),
+    );
+    const approved = fixtures[0],
+      detail = await api().get(`/api/v1/pharmacies/${approved.id}`).expect(200);
+    expect(detail.body.data).toMatchObject({
+      id: approved.id,
+      approvalStatus: 'APPROVED',
+      operationalStatus: 'CLOSED',
+    });
+    expect(Object.keys(detail.body.data).sort()).toEqual(
+      [
+        'id',
+        'name',
+        'phone',
+        'address',
+        'latitude',
+        'longitude',
+        'approvalStatus',
+        'operationalStatus',
+      ].sort(),
+    );
+    for (const fixture of fixtures.slice(1))
+      await api().get(`/api/v1/pharmacies/${fixture.id}`).expect(404);
+    await api().get('/api/v1/pharmacies/nonexistent-synthetic-id').expect(404);
+    await prisma.pharmacy.update({
+      where: { id: approved.id },
+      data: { operationalStatus: 'OPEN' },
+    });
+    await api()
+      .get(`/api/v1/pharmacies/${approved.id}`)
+      .expect(200)
+      .expect(({ body }) => expect(body.data.operationalStatus).toBe('OPEN'));
+    const spy = vi
+      .spyOn(prisma.pharmacy, 'findFirst')
+      .mockRejectedValueOnce(new Error('synthetic outage'));
+    try {
+      await api().get(`/api/v1/pharmacies/${approved.id}`).expect(503);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
