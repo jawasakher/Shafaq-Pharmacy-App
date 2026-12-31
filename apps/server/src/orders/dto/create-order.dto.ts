@@ -1,5 +1,7 @@
 import {
     IsArray,
+    IsBoolean,
+    IsOptional,
     IsInt,
     IsNotEmpty,
     IsNumberString,
@@ -33,6 +35,10 @@ export class CreateOrderDto {
 
     @IsNumberString()
     deliveryLongitude!: string;
+
+    @IsBoolean()
+    @IsOptional()
+    requiresPrescription?: boolean;
 
     @IsArray()
     @ValidateNested({ each: true })

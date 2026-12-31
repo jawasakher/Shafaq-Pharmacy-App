@@ -1,9 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
@@ -77,6 +77,7 @@ describe('Orders API (e2e)', () => {
                 });
             }
         } finally {
+            vi.unstubAllEnvs();
             createdOrderIds.clear();
             createdPharmacyIds.clear();
             createdUserIds.clear();
@@ -182,6 +183,123 @@ describe('Orders API (e2e)', () => {
     // ORDER CREATION
     // ============================================================
 
+    it('deduplicates concurrent submissions and refuses a different payload using the same key', async () => {
+        const customer = await authenticateCustomer();
+        const other = await authenticateCustomer();
+        const pharmacy = await createPharmacy('APPROVED', 'OPEN');
+        const key = randomUUID();
+        const payload = {
+            pharmacyId: pharmacy.id, deliveryAddress: 'Synthetic address',
+            deliveryLatitude: '35.5200000', deliveryLongitude: '35.7800000',
+            items: [{ medicineName: 'Synthetic medicine', quantity: 1 }],
+        };
+        const submit = (body: typeof payload, token = customer.token) => request(app.getHttpServer())
+            .post('/api/v1/orders').set('Authorization', `Bearer ${token}`)
+            .set('Idempotency-Key', key).send(body);
+        const responses = await Promise.all([submit(payload), submit(payload), submit(payload)]);
+        for (const response of responses) if (response.body.id) createdOrderIds.add(response.body.id);
+        expect(responses.map(r => r.status)).toEqual([201, 201, 201]);
+        const orderId = responses[0].body.id;
+        expect(responses.map(r => r.body.id)).toEqual([orderId, orderId, orderId]);
+        expect(await prisma.order.count({ where: { customerId: customer.userId } })).toBe(1);
+        expect(await prisma.orderItem.count({ where: { orderId } })).toBe(1);
+        expect(await prisma.pharmacyAssignment.count({ where: { orderId } })).toBe(1);
+        await submit({ ...payload, deliveryAddress: 'Changed' }).expect(409);
+        const another = await submit(payload, other.token).expect(201);
+        createdOrderIds.add(another.body.id);
+        expect(another.body.id).not.toBe(orderId);
+        await request(app.getHttpServer()).post('/api/v1/orders').set('Authorization', `Bearer ${customer.token}`)
+            .send(payload).expect(400);
+        const list = await request(app.getHttpServer()).get('/api/v1/orders')
+            .set('Authorization', `Bearer ${customer.token}`).expect(200);
+        expect(list.body.items.map((row: { id: string }) => row.id)).toEqual([orderId]);
+        expect(list.body.items[0]).not.toHaveProperty('requestFingerprint');
+        await request(app.getHttpServer()).get(`/api/v1/orders/${orderId}`)
+            .set('Authorization', `Bearer ${other.token}`).expect(404);
+        await request(app.getHttpServer()).get(`/api/v1/orders/${orderId}`)
+            .set('Authorization', `Bearer ${customer.token}`).expect(200);
+    });
+
+    it('blocks pharmacy intake until a required prescription is uploaded', async () => {
+        const customer = await authenticateCustomer();
+        const pharmacy = await createPharmacy('APPROVED', 'OPEN');
+        const owner = await createUser('OWNER');
+        await prisma.pharmacyMember.create({ data: {
+            pharmacyId: pharmacy.id, userId: owner.id, role: 'OWNER', status: 'ACTIVE',
+        } });
+        const response = await request(app.getHttpServer()).post('/api/v1/orders')
+            .set('Authorization', `Bearer ${customer.token}`).set('Idempotency-Key', randomUUID())
+            .send({ pharmacyId: pharmacy.id, deliveryAddress: 'Synthetic address',
+                deliveryLatitude: '35.5200000', deliveryLongitude: '35.7800000',
+                items: [{ medicineName: 'Synthetic medicine', quantity: 1 }], requiresPrescription: true }).expect(201);
+        createdOrderIds.add(response.body.id);
+        const token = await createInternalToken(owner.id);
+        const offered = await request(app.getHttpServer()).get('/api/v1/pharmacy/assignments/offers')
+            .set('Authorization', `Bearer ${token}`).expect(200);
+        expect(offered.body.data.items).toHaveLength(0);
+        await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${response.body.assignments[0].id}/accept`)
+            .set('Authorization', `Bearer ${token}`).expect(409);
+    });
+
+    it('confirms quotes only by owning customer and prepares only a valid paid order as active pharmacy', async () => {
+        vi.stubEnv('SHAFAQ_PRICING_BASE_FEE', '100');
+        vi.stubEnv('SHAFAQ_PRICING_PER_KM', '10');
+        vi.stubEnv('SHAFAQ_PRICING_MAX_DISTANCE_KM', '100');
+        const customer = await authenticateCustomer();
+        const stranger = await authenticateCustomer();
+        const pharmacy = await createPharmacy('APPROVED', 'OPEN');
+        const owner = await createUser('OWNER');
+        const outsider = await createUser('OWNER');
+        await prisma.pharmacyMember.create({ data: {
+            pharmacyId: pharmacy.id, userId: owner.id, role: 'OWNER', status: 'ACTIVE',
+        } });
+        const response = await request(app.getHttpServer()).post('/api/v1/orders')
+            .set('Authorization', `Bearer ${customer.token}`).set('Idempotency-Key', randomUUID())
+            .send({ pharmacyId: pharmacy.id, deliveryAddress: 'Synthetic address',
+                deliveryLatitude: '35.5200000', deliveryLongitude: '35.7800000',
+                items: [{ medicineName: 'Synthetic medicine', quantity: 1 }] }).expect(201);
+        const orderId = response.body.id as string;
+        createdOrderIds.add(orderId);
+        const pharmacyToken = await createInternalToken(owner.id);
+        const outsiderToken = await createInternalToken(outsider.id);
+        const pharmacyPost = (action: string, token = pharmacyToken) => request(app.getHttpServer())
+            .post(`/api/v1/orders/${orderId}/${action}`).set('Authorization', `Bearer ${token}`);
+        await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${response.body.assignments[0].id}/accept`)
+            .set('Authorization', `Bearer ${pharmacyToken}`).expect(200);
+        const quote = await pharmacyPost('quote').send({ items: [{
+            orderItemId: response.body.items[0].id, available: true, unitPrice: 50,
+        }] }).expect(200);
+        expect(quote.body.status).toBe('CUSTOMER_CONFIRMATION_PENDING');
+        const priceResponse = (token: string) => request(app.getHttpServer())
+            .post(`/api/v1/orders/${orderId}/price-response`).set('Authorization', `Bearer ${token}`)
+            .send({ decision: 'ACCEPT' });
+        await priceResponse(stranger.token).expect(404);
+        await priceResponse(customer.token).expect(200);
+        await priceResponse(customer.token).expect(409);
+        await pharmacyPost('prepare').expect(409);
+        // Controlled synthetic DB fixture simulates a verified external payment; no payment endpoint or provider is enabled.
+        const payment = await prisma.payment.create({ data: { orderId, idempotencyKey: randomUUID(),
+            amount: quote.body.totalAmount, currency: quote.body.currency, status: 'UNKNOWN' } });
+        try {
+            await prisma.order.update({ where: { id: orderId }, data: { status: 'PAID' } });
+            await pharmacyPost('prepare').expect(409);
+            await prisma.payment.update({ where: { id: payment.id }, data: { status: 'PAID', paidAt: new Date(), amount: 0 } });
+            await pharmacyPost('prepare').expect(409);
+            await prisma.payment.update({ where: { id: payment.id }, data: { amount: quote.body.totalAmount } });
+            await pharmacyPost('prepare', outsiderToken).expect(400);
+            const prep = await pharmacyPost('prepare').expect(200);
+            expect(prep.body.status).toBe('PHARMACY_PREPARING');
+            const races = await Promise.all([pharmacyPost('ready'), pharmacyPost('ready')]);
+            expect(races.map(r => r.status).sort((a,b) => a-b)).toEqual([200,409]);
+            expect(await prisma.orderStateHistory.count({ where: { orderId, newState: 'READY_FOR_PICKUP' } })).toBe(1);
+            const active = await request(app.getHttpServer()).get('/api/v1/pharmacy/assignments/active')
+                .set('Authorization', `Bearer ${pharmacyToken}`).expect(200);
+            expect(active.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ orderId })]));
+        } finally {
+            await prisma.payment.delete({ where: { id: payment.id } });
+        }
+    });
+
     it('creates a pending order with medicine items for an authenticated customer', async () => {
         const {
             token,
@@ -198,6 +316,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${token}`,
@@ -301,6 +420,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -354,6 +474,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -551,6 +672,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -652,6 +774,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -728,6 +851,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${customer.token}`,
@@ -898,6 +1022,7 @@ describe('Orders API (e2e)', () => {
 
         const createResponse = await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: currentPharmacy.id,
@@ -960,6 +1085,7 @@ describe('Orders API (e2e)', () => {
 
         const createResponse = await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: currentPharmacy.id,
@@ -1032,6 +1158,7 @@ describe('Orders API (e2e)', () => {
 
         const createResponse = await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: currentPharmacy.id,
@@ -1099,6 +1226,7 @@ describe('Orders API (e2e)', () => {
 
         const createResponse = await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: currentPharmacy.id,
@@ -1173,6 +1301,7 @@ describe('Orders API (e2e)', () => {
 
         const createResponse = await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -1212,6 +1341,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set('Authorization', `Bearer ${customer.token}`)
             .send({
                 pharmacyId: pharmacy.id,
@@ -1266,6 +1396,7 @@ describe('Orders API (e2e)', () => {
 
         await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .send({
                 pharmacyId: pharmacy.id,
                 deliveryAddress:
@@ -1302,6 +1433,7 @@ describe('Orders API (e2e)', () => {
 
         await request(app.getHttpServer())
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${token}`,
@@ -1344,6 +1476,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${token}`,
@@ -1388,6 +1521,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${token}`,
@@ -1436,6 +1570,7 @@ describe('Orders API (e2e)', () => {
             app.getHttpServer(),
         )
             .post('/api/v1/orders')
+            .set('Idempotency-Key', randomUUID())
             .set(
                 'Authorization',
                 `Bearer ${token}`,

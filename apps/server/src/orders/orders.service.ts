@@ -5,6 +5,7 @@ import {
     NotFoundException,
 } from '@nestjs/common';
 import { OrderStatus, Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
@@ -24,103 +25,128 @@ export class OrdersService {
         private readonly orderState: OrderStateService,
     ) {}
 
-    async createOrder(customerId: string, dto: CreateOrderDto) {
-        const customer = await this.prisma.user.findUnique({
-            where: { id: customerId },
-            select: {
-                id: true,
-                role: true,
-            },
-        });
-
-        if (!customer) {
-            throw new NotFoundException('Customer not found');
+    async createOrder(customerId: string, dto: CreateOrderDto, idempotencyKey: string | undefined) {
+        if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(idempotencyKey)) {
+            throw new BadRequestException('A valid Idempotency-Key header is required');
         }
-
-        if (customer.role !== 'CUSTOMER') {
-            throw new BadRequestException(
-                'Only customers can create orders',
-            );
+        if (dto.requiresPrescription !== undefined && typeof dto.requiresPrescription !== 'boolean') {
+            throw new BadRequestException('requiresPrescription must be a boolean');
         }
-
-        if (!dto.items || dto.items.length === 0) {
-            throw new BadRequestException(
-                'Order must contain at least one medicine',
-            );
+        if (!dto.items?.length) throw new BadRequestException('Order must contain at least one medicine');
+        if (dto.items.some(item => !item.medicineName?.trim() || !Number.isInteger(item.quantity) || item.quantity < 1)) {
+            throw new BadRequestException('Order must contain valid medicine items');
         }
-
-        const pharmacy = await this.prisma.pharmacy.findUnique({
-            where: { id: dto.pharmacyId },
-            select: {
-                id: true,
-                name: true,
-                approvalStatus: true,
-                operationalStatus: true,
-            },
-        });
-
-        if (!pharmacy) {
-            throw new NotFoundException('Pharmacy not found');
+        const payload = {
+            pharmacyId: dto.pharmacyId,
+            deliveryAddress: dto.deliveryAddress?.trim(),
+            deliveryLatitude: dto.deliveryLatitude,
+            deliveryLongitude: dto.deliveryLongitude,
+            items: dto.items.map(item => ({ medicineName: item.medicineName.trim(), quantity: item.quantity })),
+            requiresPrescription: dto.requiresPrescription === true,
+        };
+        if (!payload.deliveryAddress ||
+            typeof payload.deliveryLatitude !== 'string' || !payload.deliveryLatitude.trim() ||
+            typeof payload.deliveryLongitude !== 'string' || !payload.deliveryLongitude.trim() ||
+            !Number.isFinite(Number(payload.deliveryLatitude)) ||
+            Math.abs(Number(payload.deliveryLatitude)) > 90 ||
+            !Number.isFinite(Number(payload.deliveryLongitude)) ||
+            Math.abs(Number(payload.deliveryLongitude)) > 180) {
+            throw new BadRequestException('Valid delivery address and coordinates are required');
         }
-
-        if (pharmacy.approvalStatus !== 'APPROVED') {
-            throw new BadRequestException(
-                'Pharmacy is not approved',
-            );
-        }
-
-        if (pharmacy.operationalStatus !== 'OPEN') {
-            throw new BadRequestException(
-                'Pharmacy is currently closed',
-            );
-        }
-
-        const order = await this.prisma.$transaction(async (tx) =>
-            tx.order.create({
+        const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+        return this.prisma.$transaction(async tx => {
+            // Serialize submissions by customer; the unique constraint is durable across processes.
+            await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${customerId} FOR UPDATE`;
+            const customer = await tx.user.findUnique({ where: { id: customerId }, select: { role: true } });
+            if (!customer || customer.role !== 'CUSTOMER') throw new BadRequestException('Only customers can create orders');
+            const prior = await tx.order.findUnique({
+                where: { customerId_idempotencyKey: { customerId, idempotencyKey } },
+                select: { id: true, requestFingerprint: true },
+            });
+            if (prior) {
+                if (prior.requestFingerprint !== fingerprint) throw new ConflictException('Idempotency-Key already used for a different order');
+                return this.getOrderForResponse(tx, prior.id);
+            }
+            const pharmacy = await tx.pharmacy.findUnique({
+                where: { id: dto.pharmacyId }, select: { approvalStatus: true, operationalStatus: true },
+            });
+            if (!pharmacy) throw new NotFoundException('Pharmacy not found');
+            if (pharmacy.approvalStatus !== 'APPROVED') throw new BadRequestException('Pharmacy is not approved');
+            if (pharmacy.operationalStatus !== 'OPEN') throw new BadRequestException('Pharmacy is currently closed');
+            const order = await tx.order.create({
                 data: {
-                    customerId,
-                    pharmacyId: dto.pharmacyId,
+                    customerId, idempotencyKey, requestFingerprint: fingerprint,
+                    pharmacyId: payload.pharmacyId,
                     status: 'PENDING',
-                    deliveryAddress: dto.deliveryAddress,
-                    deliveryLatitude: dto.deliveryLatitude,
-                    deliveryLongitude: dto.deliveryLongitude,
-                    items: {
-                        create: dto.items.map((item) => ({
-                            medicineName: item.medicineName.trim(),
-                            quantity: item.quantity,
-                            status: 'PENDING',
-                        })),
-                    },
-                    assignments: {
-                        create: {
-                            pharmacyId: dto.pharmacyId,
-                            status: 'OFFERED',
-                        },
-                    },
+                    deliveryAddress: payload.deliveryAddress,
+                    deliveryLatitude: payload.deliveryLatitude,
+                    deliveryLongitude: payload.deliveryLongitude,
+                    requiresPrescription: payload.requiresPrescription,
+                    items: { create: payload.items },
+                    assignments: { create: { pharmacyId: payload.pharmacyId, status: 'OFFERED' } },
                 },
-                include: {
-                    items: true,
-                    pharmacy: {
-                        select: {
-                            id: true,
-                            name: true,
-                            approvalStatus: true,
-                            operationalStatus: true,
-                        },
-                    },
-                    assignments: {
-                        select: {
-                            id: true,
-                            pharmacyId: true,
-                            status: true,
-                            offeredAt: true,
-                        },
-                    },
-                },
-            }),
-        );
+                select: { id: true },
+            });
+            return this.getOrderForResponse(tx, order.id);
+        });
+    }
 
+    private readonly customerOrderInclude = {
+        items: true,
+        pharmacy: { select: { id: true, name: true } },
+        assignments: {
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, pharmacyId: true, status: true, offeredAt: true, activatedAt: true,
+                pharmacy: { select: { id: true, name: true } } },
+        },
+        prescription: { select: { status: true } },
+        stateHistory: { orderBy: { timestamp: 'asc' }, select: { previousState: true, newState: true, timestamp: true } },
+    } as const;
+
+    async listCustomerOrders(customerId: string) {
+        const orders = await this.prisma.order.findMany({
+            where: { customerId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            include: this.customerOrderInclude,
+        });
+        return { items: orders.map(order => this.toOrderResponse(order)) };
+    }
+
+    async getCustomerOrder(customerId: string, orderId: string) {
+        const order = await this.prisma.order.findFirst({
+            where: { id: orderId, customerId }, include: this.customerOrderInclude,
+        });
+        if (!order) throw new NotFoundException('Order not found');
         return this.toOrderResponse(order);
+    }
+
+    async advancePreparation(orderId: string, actorUserId: string, to: 'PHARMACY_PREPARING' | 'READY_FOR_PICKUP', requestId?: string) {
+        return this.prisma.$transaction(async tx => {
+            await this.lockOrder(tx, orderId);
+            const order = await tx.order.findUnique({
+                where: { id: orderId }, include: { payments: true, prescription: { select: { status: true } } },
+            });
+            if (!order) throw new NotFoundException('Order not found');
+            const assignment = await this.getActiveAssignment(tx, orderId);
+            await this.requireActivePharmacyMembership(tx, assignment.pharmacyId, actorUserId);
+            const from = to === 'PHARMACY_PREPARING' ? 'PAID' : 'PHARMACY_PREPARING';
+            if (order.status !== from) throw new ConflictException('Order is not ready for this operation');
+            const paid = order.payments.filter(payment => payment.status === 'PAID');
+            if (paid.length !== 1 || !paid[0]?.paidAt || !order.totalAmount ||
+                !paid[0].amount.equals(order.totalAmount) || paid[0].currency !== order.currency ||
+                order.payments.some(payment => ['UNKNOWN', 'REFUND_PENDING', 'REFUNDED', 'PARTIALLY_REFUNDED'].includes(payment.status))) {
+                throw new ConflictException('Valid confirmed payment is required');
+            }
+            if ((order.requiresPrescription || order.prescription) && order.prescription?.status !== 'ACCEPTED') {
+                throw new ConflictException('Accepted prescription is required');
+            }
+            if (to === 'READY_FOR_PICKUP' && await tx.delivery.findFirst({
+                where: { orderId, status: { not: 'COMPLETED' } },
+                select: { id: true },
+            })) throw new ConflictException('Order already has a conflicting delivery');
+            await this.orderState.transition(tx, { orderId, from, to, actorUserId, requestId,
+                reason: to === 'READY_FOR_PICKUP' ? 'Pharmacy confirmed preparation' : 'Pharmacy started preparing paid order' });
+            return this.getOrderForResponse(tx, orderId);
+        });
     }
 
     async acceptPharmacyAssignment(
@@ -165,6 +191,8 @@ export class OrdersService {
                     status: true,
                     deliveryLatitude: true,
                     deliveryLongitude: true,
+                    requiresPrescription: true,
+                    prescription: { select: { status: true } },
                 },
             });
 
@@ -209,6 +237,10 @@ export class OrdersService {
                 throw new ConflictException(
                     'Order is not available for pharmacy assignment acceptance',
                 );
+            }
+
+            if (order.requiresPrescription && (!order.prescription || order.prescription.status === 'PENDING_UPLOAD')) {
+                throw new ConflictException('Prescription upload must be completed first');
             }
 
             const targetPharmacy = await tx.pharmacy.findUnique({
@@ -441,12 +473,15 @@ export class OrdersService {
             where: {
                 pharmacyId: { in: pharmacyIds },
                 status: 'OFFERED',
-                order: { status: { in: ['PENDING', 'PHARMACY_REVIEWING'] } },
+                order: { status: { in: ['PENDING', 'PHARMACY_REVIEWING'] }, OR: [
+                    { requiresPrescription: false },
+                    { prescription: { is: { status: { not: 'PENDING_UPLOAD' } } } },
+                ] },
                 OR: [{ expiredAt: null }, { expiredAt: { gt: new Date() } }],
             },
             orderBy: [{ offeredAt: 'asc' }, { id: 'asc' }],
             include: {
-                order: { include: { items: true } },
+                order: { select: { id: true, status: true, items: true, requiresPrescription: true } },
             },
         });
     }
@@ -467,6 +502,33 @@ export class OrdersService {
                     id: true, medicineName: true, quantity: true, status: true, unitPrice: true,
                 } } } },
             },
+        });
+    }
+
+    async listPharmacyActiveOrders(actorUserId: string) {
+        const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
+        if (!pharmacyIds.length) return [];
+        return this.prisma.pharmacyAssignment.findMany({
+            where: { pharmacyId: { in: pharmacyIds }, status: 'ACTIVE',
+                order: { status: { in: ['CUSTOMER_CONFIRMATION_PENDING', 'PAYMENT_PENDING', 'PAID', 'PHARMACY_PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'] } } },
+            orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, orderId: true, status: true, order: { select: {
+                id: true, status: true, totalAmount: true, currency: true, items: true,
+                deliveries: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true } },
+            } } },
+        });
+    }
+
+    async listPharmacyTransferHistory(actorUserId: string) {
+        const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
+        if (!pharmacyIds.length) return [];
+        return this.prisma.pharmacyAssignment.findMany({
+            where: { pharmacyId: { in: pharmacyIds }, OR: [
+                { status: 'TRANSFERRED' },
+                { expiredAt: { not: null } },
+            ] },
+            orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, orderId: true, status: true, offeredAt: true, expiredAt: true, updatedAt: true },
         });
     }
 
@@ -612,6 +674,7 @@ export class OrdersService {
                     where: { id: orderId },
                     include: {
                         items: true,
+                        prescription: { select: { status: true } },
                     },
                 });
 
@@ -638,6 +701,14 @@ export class OrdersService {
                 assignment.pharmacyId,
                 actorUserId,
             );
+
+            if ((order.requiresPrescription || order.prescription) && order.prescription?.status !== 'ACCEPTED') {
+                throw new ConflictException('Prescription must be accepted before pricing');
+            }
+
+            if (await tx.pharmacyAssignment.findFirst({ where: { orderId, status: 'OFFERED' }, select: { id: true } })) {
+                throw new ConflictException('Order has a pending pharmacy transfer');
+            }
 
             this.validateQuoteItems(
                 order.items,
@@ -854,7 +925,7 @@ export class OrdersService {
         customerId: string,
         decision: 'ACCEPT' | 'REJECT' | undefined,
     ) {
-        if (!decision) {
+        if (decision !== 'ACCEPT' && decision !== 'REJECT') {
             throw new BadRequestException(
                 'Price decision is required',
             );
@@ -879,9 +950,7 @@ export class OrdersService {
             }
 
             if (order.customerId !== customerId) {
-                throw new BadRequestException(
-                    'Order does not belong to the customer',
-                );
+                throw new NotFoundException('Order not found');
             }
 
             if (
@@ -909,10 +978,13 @@ export class OrdersService {
                         : 'Customer rejected final price',
             });
 
-            return this.getOrderForResponse(
-                tx,
-                order.id,
-            );
+            if (decision === 'REJECT') {
+                await tx.pharmacyAssignment.updateMany({
+                    where: { orderId: order.id, status: { in: ['OFFERED', 'ACTIVE'] } },
+                    data: { status: 'CANCELLED', cancelledAt: new Date() },
+                });
+            }
+            return this.getOrderForResponse(tx, order.id);
         });
     }
 
@@ -1170,30 +1242,10 @@ export class OrdersService {
         }
     }
 
-    private async getOrderForResponse(
-        tx: Prisma.TransactionClient,
-        orderId: string,
-    ) {
-        const order =
-            await tx.order.findUniqueOrThrow({
-                where: { id: orderId },
-                include: {
-                    items: true,
-                    assignments: {
-                        orderBy: {
-                            createdAt: 'asc',
-                        },
-                        select: {
-                            id: true,
-                            pharmacyId: true,
-                            status: true,
-                            offeredAt: true,
-                            activatedAt: true,
-                        },
-                    },
-                },
-            });
-
+    private async getOrderForResponse(tx: Prisma.TransactionClient, orderId: string) {
+        const order = await tx.order.findUniqueOrThrow({
+            where: { id: orderId }, include: this.customerOrderInclude,
+        });
         return this.toOrderResponse(order);
     }
 
@@ -1203,6 +1255,10 @@ export class OrdersService {
             status: order.status,
             customerId: order.customerId,
             pharmacyId: order.pharmacyId,
+            pharmacy: order.pharmacy,
+            requiresPrescription: order.requiresPrescription,
+            prescription: order.prescription,
+            stateHistory: order.stateHistory,
             deliveryAddress: order.deliveryAddress,
             deliveryLatitude: order.deliveryLatitude,
             deliveryLongitude: order.deliveryLongitude,

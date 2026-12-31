@@ -1,6 +1,8 @@
 import {
     Body,
     Controller,
+    Get,
+    Headers,
     HttpCode,
     HttpStatus,
     Param,
@@ -39,11 +41,43 @@ export class OrdersController {
     async createOrder(
         @Req() request: AuthenticatedRequest,
         @Body() dto: CreateOrderDto,
+        @Headers('idempotency-key') idempotencyKey: string | undefined,
     ) {
         return this.ordersService.createOrder(
             request.user.id,
             dto,
+            idempotencyKey,
         );
+    }
+
+    @Get()
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
+    listOrders(@Req() request: AuthenticatedRequest) {
+        return this.ordersService.listCustomerOrders(request.user.id);
+    }
+
+    @Get(':orderId')
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
+    getOrder(@Req() request: AuthenticatedRequest, @Param('orderId') orderId: string) {
+        return this.ordersService.getCustomerOrder(request.user.id, orderId);
+    }
+
+    @Post(':orderId/prepare')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    prepareOrder(@Req() request: AuthenticatedRequest, @Param('orderId') orderId: string) {
+        return this.ordersService.advancePreparation(orderId, request.user.id, 'PHARMACY_PREPARING', this.requestId(request));
+    }
+
+    @Post(':orderId/ready')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    readyOrder(@Req() request: AuthenticatedRequest, @Param('orderId') orderId: string) {
+        return this.ordersService.advancePreparation(orderId, request.user.id, 'READY_FOR_PICKUP', this.requestId(request));
     }
 
     @Post(':orderId/price-response')

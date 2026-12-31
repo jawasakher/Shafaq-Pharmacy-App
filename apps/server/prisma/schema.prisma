@@ -354,6 +354,9 @@ model Order {
   pharmacyId                  String
   pharmacy                    Pharmacy    @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
   status                      OrderStatus @default(PENDING)
+  idempotencyKey              String?     @db.VarChar(128)
+  requestFingerprint          String?     @db.Char(64)
+  requiresPrescription        Boolean     @default(false)
   deliveryAddress             String
   deliveryLatitude            Decimal     @db.Decimal(10, 7)
   deliveryLongitude           Decimal     @db.Decimal(10, 7)
@@ -383,6 +386,7 @@ model Order {
   deliveries   Delivery[]
   stateHistory OrderStateHistory[]
 
+  @@unique([customerId, idempotencyKey])
   @@index([customerId, createdAt])
   @@index([pharmacyId, status])
   @@index([status, createdAt])
