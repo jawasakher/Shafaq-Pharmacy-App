@@ -2,6 +2,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Platform } from 'react-native';
 import { apiRequest } from './api-client';
 import { API_BASE_URL } from './api';
+import { ownedPickerCacheFile } from './prescription-picker-cache';
 import { getAuthToken } from '@/lib/auth';
 
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -19,6 +20,18 @@ export type Prescription = {
 
 export class PrescriptionPickerError extends Error {}
 
+/** Release only an Expo-generated temporary image copy after it is no longer used. */
+export async function releasePrescriptionPickerCache(asset: Pick<PrescriptionAsset, 'uri'> | undefined): Promise<void> {
+    if (!asset || Platform.OS === 'web') return;
+    try {
+        const { File, Paths } = await import('expo-file-system');
+        const uri = ownedPickerCacheFile(Paths.cache.uri, asset.uri);
+        if (!uri) return; // Never touch the gallery URI or another cache file.
+        const file = new File(uri);
+        if (file.exists) file.delete();
+    } catch { /* Do not log paths/medical content, or turn a successful upload into a failure. */ }
+}
+
 export async function pickPrescriptionAsset(): Promise<PrescriptionAsset | null> {
     // The system image picker needs no blanket gallery permission; callers invoke it
     // directly from a user gesture on web. Only the chosen image is accessed.
@@ -35,9 +48,11 @@ export async function pickPrescriptionAsset(): Promise<PrescriptionAsset | null>
     const asset = result.assets[0];
     const mime = asset.file?.type || asset.mimeType;
     if (!mime || !MIME_TYPES.includes(mime as MimeType)) {
+        await releasePrescriptionPickerCache(asset);
         throw new PrescriptionPickerError('اختاري صورة بصيغة JPG أو PNG أو WebP');
     }
     if ((asset.file?.size ?? asset.fileSize ?? 0) > MAX_BYTES) {
+        await releasePrescriptionPickerCache(asset);
         throw new PrescriptionPickerError('حجم الصورة الأقصى 10 ميغابايت');
     }
     if (Platform.OS === 'web' && !asset.file) throw new PrescriptionPickerError('تعذر فتح الصورة المختارة');
