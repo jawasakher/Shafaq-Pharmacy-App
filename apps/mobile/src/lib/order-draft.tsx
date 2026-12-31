@@ -1,3 +1,4 @@
+import type { PrescriptionAsset } from '@/services/prescriptions';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 
 export type OrderPharmacy = {
@@ -10,7 +11,8 @@ export type OrderPharmacy = {
 function useDraftState() {
     const [medicines, setMedicines] = useState<string[]>([]);
     const [pharmacy, setPharmacy] = useState<OrderPharmacy>();
-    return { medicines, setMedicines, pharmacy, setPharmacy };
+    const [prescriptionAsset, setPrescriptionAsset] = useState<PrescriptionAsset>();
+    return { medicines, setMedicines, pharmacy, setPharmacy, prescriptionAsset, setPrescriptionAsset };
 }
 
 const OrderDraftContext = createContext<ReturnType<typeof useDraftState> | null>(null);

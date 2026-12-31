@@ -1,11 +1,26 @@
+import { useState } from 'react';
+import { Image } from 'expo-image';
+import { useOrderDraft } from '@/lib/order-draft';
+import { pickPrescriptionAsset, PrescriptionPickerError } from '@/services/prescriptions';
 import { router } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function PrescriptionScreen() {
+    const { prescriptionAsset, setPrescriptionAsset } = useOrderDraft();
+    const [error, setError] = useState('');
+    const choose = async () => {
+        setError('');
+        try {
+            const asset = await pickPrescriptionAsset();
+            if (asset) setPrescriptionAsset(asset);
+        } catch (error) {
+            setError(error instanceof PrescriptionPickerError ? error.message : 'تعذر فتح معرض الصور حاولي مجدداً');
+        }
+    };
     return (
         <SafeAreaView style={styles.container}>
-            <View style={styles.content}>
+            <ScrollView contentContainerStyle={styles.content}>
                 <Text style={styles.smallTitle}>
                     الخطوة التالية
                 </Text>
@@ -19,9 +34,9 @@ export default function PrescriptionScreen() {
                 </Text>
 
                 <View style={styles.card}>
-                    <View style={styles.icon}>
+                    {prescriptionAsset ? <Image source={{ uri: prescriptionAsset.uri }} style={styles.preview} contentFit="contain" cachePolicy="none" /> : <View style={styles.icon}>
                         <Text style={styles.plus}>+</Text>
-                    </View>
+                    </View>}
 
                     <Text style={styles.cardTitle}>
                         إضافة وصفة طبية
@@ -33,14 +48,14 @@ export default function PrescriptionScreen() {
 
                     <Pressable
                         style={styles.imageButton}
-                        onPress={() => {
-                            alert('زر إضافة الصورة يعمل');
-                        }}
+                        onPress={() => { void choose(); }}
                     >
                         <Text style={styles.imageButtonText}>
-                            إضافة صورة
+                            {prescriptionAsset ? 'تغيير الصورة' : 'إضافة صورة'}
                         </Text>
                     </Pressable>
+                    {prescriptionAsset && <Pressable onPress={() => setPrescriptionAsset(undefined)} style={styles.skipButton}><Text style={styles.skipText}>إزالة الصورة</Text></Pressable>}
+                    {!!error && <Text style={styles.error}>{error}</Text>}
                 </View>
 
                 <View style={styles.info}>
@@ -54,14 +69,10 @@ export default function PrescriptionScreen() {
                 </View>
 
                 <Pressable
-                    style={styles.continueButton}
-                    onPress={() => {
-                        alert('زر متابعة يعمل');
-
-                        setTimeout(() => {
-                            router.push('/delivery-location');
-                        }, 100);
-                    }}
+                    style={[styles.continueButton, !prescriptionAsset && { opacity: 0.5 }]}
+                    disabled={!prescriptionAsset}
+                    accessibilityState={{ disabled: !prescriptionAsset }}
+                    onPress={() => router.push('/delivery-location')}
                 >
                     <Text style={styles.continueText}>
                         متابعة
@@ -75,6 +86,7 @@ export default function PrescriptionScreen() {
                 <Pressable
                     style={styles.skipButton}
                     onPress={() => {
+                        setPrescriptionAsset(undefined);
                         router.push('/delivery-location');
                     }}
                 >
@@ -82,7 +94,7 @@ export default function PrescriptionScreen() {
                         المتابعة بدون وصفة
                     </Text>
                 </Pressable>
-            </View>
+            </ScrollView>
         </SafeAreaView>
     );
 }
@@ -94,7 +106,7 @@ const styles = StyleSheet.create({
     },
 
     content: {
-        flex: 1,
+        paddingBottom: 24,
         paddingHorizontal: 20,
         paddingTop: 30,
     },
@@ -134,6 +146,8 @@ const styles = StyleSheet.create({
         borderColor: '#BDE8EF',
     },
 
+    preview: { width: '100%', height: 240 },
+    error: { color: '#B91C1C', textAlign: 'center', marginTop: 10 },
     icon: {
         width: 70,
         height: 70,

@@ -47,7 +47,15 @@
         }
       ],
       "expo-font",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "اسمحي لشفق بالوصول إلى الصورة التي تختارينها لإرفاق الوصفة الطبية",
+          "microphonePermission": false,
+          "cameraPermission": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
