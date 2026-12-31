@@ -1,5 +1,3 @@
-import 'dotenv/config';
-
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
 
@@ -10,5 +8,6 @@ export default defineConfig({
         root: './',
         include: ['**/*.e2e-spec.ts'],
         fileParallelism: false,
+        globalSetup: ['./test/verify-test-database.global.ts'],
     },
 });

@@ -55,14 +55,6 @@ describe('Pharmacy API (e2e)', () => {
                 });
             }
 
-            await prisma.pharmacy.deleteMany({
-                where: {
-                    name: {
-                        startsWith: 'E2E Pharmacy ',
-                    },
-                },
-            });
-
             if (createdUserIds.size > 0) {
                 await prisma.user.deleteMany({
                     where: {
@@ -240,7 +232,7 @@ describe('Pharmacy API (e2e)', () => {
         ];
 
         const pharmacies =
-            await prisma.pharmacy.createMany({
+            await prisma.pharmacy.createManyAndReturn({
                 data: [
                     {
                         name: testNames[0],
@@ -281,25 +273,8 @@ describe('Pharmacy API (e2e)', () => {
                 ],
             });
 
-        expect(pharmacies.count).toBe(5);
-
-        const created =
-            await prisma.pharmacy.findMany({
-                where: {
-                    name: {
-                        in: testNames,
-                    },
-                },
-                select: {
-                    id: true,
-                },
-            });
-
-        for (const pharmacy of created) {
-            createdPharmacyIds.add(
-                pharmacy.id,
-            );
-        }
+        for (const pharmacy of pharmacies) createdPharmacyIds.add(pharmacy.id);
+        expect(pharmacies).toHaveLength(5);
 
         const response = await request(
             app.getHttpServer(),
