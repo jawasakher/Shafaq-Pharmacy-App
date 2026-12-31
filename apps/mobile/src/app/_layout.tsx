@@ -19,15 +19,11 @@ import {
     Tajawal_900Black,
 } from '@expo-google-fonts/tajawal';
 
-import * as Updates from 'expo-updates';
 
 // Force RTL layout on first launch
 if (!I18nManager.isRTL) {
     I18nManager.allowRTL(true);
     I18nManager.forceRTL(true);
-    if (Platform.OS !== 'web' && Updates.isEnabled && APP_ENVIRONMENT === 'production') {
-        void Updates.reloadAsync().catch(() => {});
-    }
 }
 
 SplashScreen.preventAutoHideAsync();
