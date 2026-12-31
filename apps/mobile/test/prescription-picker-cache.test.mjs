@@ -24,3 +24,32 @@ test('gallery, provider, other app/cache files and traversal are never selected 
   assert.equal(ownedPickerCacheFile('file://remote.invalid/path/', 'file://remote.invalid/path/ImagePicker/'+name), null);
   assert.equal(ownedPickerCacheFile('file:///', 'file:///ImagePicker/'+name), null);
 });
+
+import { createPickerUploadLeases } from '../src/services/prescription-picker-cache.ts';
+const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => {resolve=a; reject=b;}); return {promise,resolve,reject}; };
+
+test('cleanup waits for every active multipart reader and deduplicates repeated releases', async () => {
+  const registry = createPickerUploadLeases(), first = deferred(), second = deferred();
+  const uri = `${root}ImagePicker/${name}`;
+  const a = registry.duringUpload(uri, () => first.promise);
+  const b = registry.duringUpload(uri, () => second.promise);
+  let deleted = 0;
+  const release = registry.afterUploads(uri, async () => { deleted++; });
+  assert.equal(registry.afterUploads(uri, async () => { throw Error('duplicate cleanup'); }), release);
+  await assert.rejects(registry.duringUpload(uri, async () => 'must not start'), /discarded/);
+  first.resolve('one'); await a; assert.equal(deleted,0);
+  second.resolve('two'); await b; await release; assert.equal(deleted,1);
+});
+test('failed upload leaves image available for retry until explicitly released; deferred discard survives a rejection', async () => {
+  const registry = createPickerUploadLeases(), first = deferred();
+  const uri = `${root}ImagePicker/${name}`;
+  let deleted=0;
+  const failure=registry.duringUpload(uri, () => first.promise);
+  first.reject(Error('synthetic network failure')); await assert.rejects(failure, /network/);
+  assert.equal(deleted,0);
+  const retry=deferred(); const retryPromise = registry.duringUpload(uri, () => retry.promise);
+  const release = registry.afterUploads(uri, async () => { deleted++; });
+  await Promise.resolve(); assert.equal(deleted,0);
+  retry.reject(Error('synthetic retry failure')); await assert.rejects(retryPromise,/retry failure/);
+  await release; assert.equal(deleted,1);
+});

@@ -2,9 +2,10 @@ import * as ImagePicker from 'expo-image-picker';
 import { Platform } from 'react-native';
 import { apiRequest } from './api-client';
 import { API_BASE_URL } from './api';
-import { ownedPickerCacheFile } from './prescription-picker-cache';
+import { createPickerUploadLeases, ownedPickerCacheFile } from './prescription-picker-cache';
 import { getAuthToken } from '@/lib/auth';
 
+const pickerLeases = createPickerUploadLeases();
 const MAX_BYTES = 10 * 1024 * 1024;
 const MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 type MimeType = typeof MIME_TYPES[number];
@@ -23,13 +24,15 @@ export class PrescriptionPickerError extends Error {}
 /** Release only an Expo-generated temporary image copy after it is no longer used. */
 export async function releasePrescriptionPickerCache(asset: Pick<PrescriptionAsset, 'uri'> | undefined): Promise<void> {
     if (!asset || Platform.OS === 'web') return;
-    try {
-        const { File, Paths } = await import('expo-file-system');
-        const uri = ownedPickerCacheFile(Paths.cache.uri, asset.uri);
-        if (!uri) return; // Never touch the gallery URI or another cache file.
-        const file = new File(uri);
-        if (file.exists) file.delete();
-    } catch { /* Do not log paths/medical content, or turn a successful upload into a failure. */ }
+    await pickerLeases.afterUploads(asset.uri, async () => {
+        try {
+            const { File, Paths } = await import('expo-file-system');
+            const uri = ownedPickerCacheFile(Paths.cache.uri, asset.uri);
+            if (!uri) return; // Never touch the gallery URI or another cache file.
+            const file = new File(uri);
+            if (file.exists) file.delete();
+        } catch { /* Do not log paths/medical content, or turn a successful upload into a failure. */ }
+    });
 }
 
 export async function pickPrescriptionAsset(): Promise<PrescriptionAsset | null> {
@@ -84,11 +87,11 @@ export async function getPrescription(orderId: string): Promise<Prescription | n
 
 export function uploadPrescriptionForOrder(orderId: string, asset: PrescriptionAsset) {
     // The server compares bytes and returns the original version for an exact retry.
-    return apiRequest<Prescription>(`/orders/${encodeURIComponent(orderId)}/prescription`, { method: 'POST', body: formFor(asset) });
+    return pickerLeases.duringUpload(asset.uri, () => apiRequest<Prescription>(`/orders/${encodeURIComponent(orderId)}/prescription`, { method: 'POST', body: formFor(asset) }));
 }
 
 export function reuploadPrescription(prescriptionId: string, asset: PrescriptionAsset) {
-    return apiRequest<Prescription>(`/prescriptions/${encodeURIComponent(prescriptionId)}/reupload`, { method: 'POST', body: formFor(asset) });
+    return pickerLeases.duringUpload(asset.uri, () => apiRequest<Prescription>(`/prescriptions/${encodeURIComponent(prescriptionId)}/reupload`, { method: 'POST', body: formFor(asset) }));
 }
 
 export function reviewPrescription(prescriptionId: string, version: number, decision: 'ACCEPT' | 'REUPLOAD', rejectionReason?: string) {
