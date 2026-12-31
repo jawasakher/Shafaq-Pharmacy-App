@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from 'node:crypto';
+import { vi } from 'vitest';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -7,6 +9,16 @@ import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.servic
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { TotpService } from '../src/identity/totp.service.js';
+
+// Independent RFC 4226/6238 fixture from a public test secret, not a bypass.
+const testTotpSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+function fixtureTotpCode(counter: number) {
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64BE(BigInt(counter));
+  const hash = createHmac('sha1', Buffer.from('12345678901234567890', 'ascii')).update(buffer).digest();
+  return String((hash.readUInt32BE(hash[hash.length - 1] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
 
 describe('Identity authentication (e2e)', () => {
   let app: INestApplication<App>;
@@ -253,47 +265,56 @@ describe('Identity authentication (e2e)', () => {
   });
 
   it('issues a PRE_MFA session for admin when MFA is enabled and restricts access to internal endpoints', async () => {
+    vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
     const phone = nextTestPhone();
+    let userId: string | undefined;
+    try {
+      const totp = app.get(TotpService);
+      const user = await prisma.user.create({ data: {
+        phone, role: 'ADMIN', mfaEnabled: true,
+        mfaSecret: totp.encryptSecret(testTotpSecret),
+      } });
+      userId = user.id;
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/otp/request')
+        .send({ phone, purpose: 'INTERNAL' }).expect(201);
+      const code = otpDelivery.getCode(phone);
+      expect(code).toMatch(/^\d{6}$/);
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/auth/otp/verify')
+        .send({ phone, code, purpose: 'INTERNAL' }).expect(201);
+      expect(res.body.data.requiresMfa).toBe(true);
+      const preMfaToken = res.body.data.session.token;
+      const preMfaSessionId = res.body.data.session.sessionId;
+      expect((await prisma.authSession.findUniqueOrThrow({ where: { id: preMfaSessionId } })).type).toBe('PRE_MFA');
+      await request(app.getHttpServer()).get('/api/v1/pharmacies/admin/applications')
+        .set('Authorization', `Bearer ${preMfaToken}`).expect(401);
 
-    const user = await prisma.user.create({
-      data: {
-        phone,
-        role: 'ADMIN',
-        mfaEnabled: true,
-        mfaSecret: 'test-mfa-secret',
-      },
-    });
-
-    await request(app.getHttpServer())
-      .post('/api/v1/auth/otp/request')
-      .send({ phone, purpose: 'INTERNAL' })
-      .expect(201);
-
-    const code = otpDelivery.getCode(phone);
-
-    const res = await request(app.getHttpServer())
-      .post('/api/v1/auth/otp/verify')
-      .send({ phone, code, purpose: 'INTERNAL' })
-      .expect(201);
-
-    expect(res.body.data.requiresMfa).toBe(true);
-    const preMfaToken = res.body.data.session.token;
-
-    // Verify PRE_MFA token is rejected by InternalIdentityGuard
-    await request(app.getHttpServer())
-      .get('/api/v1/pharmacies/admin/applications')
-      .set('Authorization', `Bearer ${preMfaToken}`)
-      .expect(401);
-
-    // Verify MFA token
-    const mfaRes = await request(app.getHttpServer())
-      .post('/api/v1/auth/mfa/verify')
-      .set('Authorization', `Bearer ${preMfaToken}`)
-      .send({ code: '123456' })
-      .expect(201);
-
-    expect(mfaRes.body.data.session.token).toEqual(expect.any(String));
-
-    await prisma.user.delete({ where: { id: user.id } });
+      const counter = Math.floor(Date.now() / 30000);
+      const nearbyCodes = new Set([-2,-1,0,1,2].map(delta => fixtureTotpCode(counter + delta)));
+      const invalidCode = ['000000','000001','000002','000003','000004','000005'].find(c => !nearbyCodes.has(c))!;
+      await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify')
+        .set('Authorization', `Bearer ${preMfaToken}`).send({ code: invalidCode }).expect(401);
+      await request(app.getHttpServer()).get('/api/v1/pharmacies/admin/applications')
+        .set('Authorization', `Bearer ${preMfaToken}`).expect(401);
+      const mfaRes = await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify')
+        .set('Authorization', `Bearer ${preMfaToken}`)
+        .send({ code: fixtureTotpCode(Math.floor(Date.now() / 30000)) }).expect(201);
+      const internalToken = mfaRes.body.data.session.token;
+      expect(internalToken).toEqual(expect.any(String));
+      expect(internalToken).not.toBe(preMfaToken);
+      const internal = await prisma.authSession.findUniqueOrThrow({ where: { id: mfaRes.body.data.session.sessionId } });
+      expect(internal.type).toBe('INTERNAL');
+      expect(internal.userId).toBe(user.id);
+      expect((await prisma.authSession.findUniqueOrThrow({ where: { id: preMfaSessionId } })).revokedAt).not.toBeNull();
+      await request(app.getHttpServer()).get('/api/v1/pharmacies/admin/applications')
+        .set('Authorization', `Bearer ${internalToken}`).expect(200);
+      await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify')
+        .set('Authorization', `Bearer ${preMfaToken}`)
+        .send({ code: fixtureTotpCode(Math.floor(Date.now() / 30000)) }).expect(401);
+    } finally {
+      try { if (userId) await prisma.user.delete({ where: { id: userId } }); }
+      finally { vi.unstubAllEnvs(); }
+    }
   });
 });

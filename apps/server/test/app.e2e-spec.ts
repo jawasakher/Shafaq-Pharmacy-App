@@ -22,11 +22,14 @@ describe('AppController (e2e)', () => {
       .expect(401);
   });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
+  it('serves the Shafaq root and health endpoint', async () => {
+    await request(app.getHttpServer())
       .get('/')
       .expect(200)
-      .expect('Hello World!');
+      .expect('Shafaq Healthcare API Service is running successfully 🚀');
+    const health = await request(app.getHttpServer()).get('/health').expect(200);
+    expect(health.body.status).toBe('ok');
+    expect(Number.isFinite(Date.parse(health.body.timestamp))).toBe(true);
   });
 
   afterEach(async () => {
