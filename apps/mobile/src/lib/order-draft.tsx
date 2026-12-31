@@ -1,4 +1,4 @@
-import type { PrescriptionAsset } from '@/services/prescriptions';
+import { releasePrescriptionPickerCache, type PrescriptionAsset } from '@/services/prescriptions';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { readAccountRecord, writeAccountRecord } from './account-storage';
 
@@ -12,6 +12,8 @@ function useDraftState(userId: string | undefined) {
     const [snapshot, setSnapshot] = useState<Snapshot>(empty);
     const current = useRef(snapshot);
     const [prescriptionAsset, setAsset] = useState<PrescriptionAsset>();
+    const assetRef=useRef<PrescriptionAsset | undefined>(undefined);
+    useEffect(()=>()=>{void releasePrescriptionPickerCache(assetRef.current);},[]);
     const [isRestoring, setRestoring] = useState(Boolean(userId));
     const [persistenceError, setPersistenceError] = useState(false);
     const [restoreFailed,setRestoreFailed]=useState(false);
@@ -50,8 +52,9 @@ function useDraftState(userId: string | undefined) {
     function setDeliveryAddress(value: string) { change({deliveryAddress:value}); }
     function setLocation(value: DraftLocation | undefined) { change({location:value}); }
     function setPrescriptionAsset(asset: PrescriptionAsset | undefined) {
-        if (isRestoring || restoreFailed || finalizing.current) return;
-        setAsset(asset);
+        if (isRestoring || restoreFailed || finalizing.current) {void releasePrescriptionPickerCache(asset);return;}
+        const previous=assetRef.current;assetRef.current=asset;setAsset(asset);
+        if(previous && previous.uri!==asset?.uri)void releasePrescriptionPickerCache(previous);
         // A pending prescription submission may need the image reselected but
         // its required flag cannot silently become false before reconciliation.
         if (current.current.submission && current.current.prescriptionExpected && !asset) return;
@@ -81,7 +84,7 @@ function useDraftState(userId: string | undefined) {
             await persist(next);
             current.current = next;
             setSnapshot(next);
-            if (clearContents) setAsset(undefined);
+            if (clearContents) {const previous=assetRef.current;assetRef.current=undefined;setAsset(undefined);void releasePrescriptionPickerCache(previous);}
         } finally { finalizing.current = false; }
     }
     return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, restoreFailed, persistenceError };
