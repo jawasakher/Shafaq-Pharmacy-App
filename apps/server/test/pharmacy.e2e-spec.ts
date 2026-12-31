@@ -417,6 +417,8 @@ describe('Pharmacy API (e2e)', () => {
             });
 
         expect(user?.role).toBe('OWNER');
+        await request(app.getHttpServer()).get('/api/v1/me')
+            .set('Authorization', `Bearer ${token}`).expect(401);
     });
 
     // ============================================================

@@ -424,6 +424,11 @@ export class PharmacyService {
         return this.prisma.$transaction(async (tx) => {
             const claimed = await tx.user.updateMany({ where: { id: userId, role: 'CUSTOMER' }, data: { role: 'OWNER' } });
             if (claimed.count !== 1) throw new BadRequestException('Only customer accounts may apply for ownership');
+            // A customer token must never inherit privileged OWNER access.
+            await tx.authSession.updateMany({
+                where: { userId, type: 'CUSTOMER', revokedAt: null },
+                data: { revokedAt: new Date() },
+            });
             const pharmacy = await tx.pharmacy.create({
                 data: {
                     name: input.name.trim(),

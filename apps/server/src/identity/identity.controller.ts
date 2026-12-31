@@ -115,8 +115,8 @@ export class IdentityController {
     }
     if ((user.email?.trim().toLowerCase() || undefined) !== credential.email)
       throw new ForbiddenException('OTP destination mismatch');
-    if (purpose === 'CUSTOMER' && user.role === 'ADMIN') {
-      throw new ForbiddenException('Internal MFA is required');
+    if (purpose === 'CUSTOMER' && user.role !== 'CUSTOMER') {
+      throw new ForbiddenException('Internal authentication is required');
     }
 
     let session;

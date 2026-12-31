@@ -257,6 +257,8 @@ export class PrescriptionService {
                 pharmacyId,
                 userId: actorUserId,
                 status: 'ACTIVE',
+                role: actorRole,
+                pharmacy: { approvalStatus: 'APPROVED' },
             },
             select: { id: true },
         });
@@ -458,6 +460,8 @@ export class PrescriptionService {
                 pharmacyId,
                 userId: actorUserId,
                 status: 'ACTIVE',
+                role: actorRole,
+                pharmacy: { approvalStatus: 'APPROVED' },
             },
             select: { id: true },
         });

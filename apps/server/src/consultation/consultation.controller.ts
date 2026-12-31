@@ -17,6 +17,7 @@ import { InternalIdentityGuard } from '../identity/internal-identity.guard.js';
 import { Roles } from '../identity/roles.decorator.js';
 import { RolesGuard } from '../identity/roles.guard.js';
 import { ConsultationService } from './consultation.service.js';
+import { AssignConsultationDto } from './dto/assign-consultation.dto.js';
 import { CreateConsultationDto } from './dto/create-consultation.dto.js';
 import { SendMessageDto } from './dto/send-message.dto.js';
 
@@ -66,7 +67,7 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.listPendingConsultationsForPharmacist(
-        request.user.id,
+        request.user.id, request.user.role,
       ),
     };
   }
@@ -78,12 +79,12 @@ export class ConsultationController {
   async assignConsultation(
     @Req() request: AuthenticatedRequest,
     @Param('id') id: string,
+    @Body() dto: AssignConsultationDto,
   ) {
     return {
       success: true,
       data: await this.consultationService.assignConsultation(
-        request.user.id,
-        id,
+        request.user.id, request.user.role, id, dto?.pharmacistId,
       ),
     };
   }
@@ -97,7 +98,7 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.listMessages(
-        request.user.id,
+        request.user.id, request.user.role,
         id,
       ),
     };
@@ -114,7 +115,7 @@ export class ConsultationController {
     return {
       success: true,
       data: await this.consultationService.sendMessage(
-        request.user.id,
+        request.user.id, request.user.role,
         id,
         dto.content,
       ),

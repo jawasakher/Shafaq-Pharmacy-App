@@ -38,7 +38,7 @@ export class AuthSessionService {
         (type === 'INTERNAL' &&
           (user.role === 'ADMIN' || user.role === 'CUSTOMER')) ||
         (type === 'PRE_MFA' && user.role !== 'ADMIN') ||
-        (type === 'CUSTOMER' && user.role === 'ADMIN')
+        (type === 'CUSTOMER' && user.role !== 'CUSTOMER')
       )
         throw new UnauthorizedException('Invalid session type for role');
       const session = await this.prisma.authSession.create({
@@ -72,7 +72,7 @@ export class AuthSessionService {
         (!expectedType && session.type === 'PRE_MFA') ||
         session.revokedAt ||
         session.expiresAt <= new Date() ||
-        (session.type === 'CUSTOMER' && session.user.role === 'ADMIN') ||
+        (session.type === 'CUSTOMER' && session.user.role !== 'CUSTOMER') ||
         (session.type === 'PRE_MFA' && session.user.role !== 'ADMIN') ||
         (session.type === 'INTERNAL' && session.user.role === 'CUSTOMER') ||
         (session.type === 'INTERNAL' &&
