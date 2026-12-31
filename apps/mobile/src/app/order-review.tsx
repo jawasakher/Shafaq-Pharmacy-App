@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react';
+import * as Crypto from 'expo-crypto';
+import { uploadPrescriptionForOrder } from '@/services/prescriptions';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,8 +17,8 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy } = useOrderDraft();
-    const [address, setAddress] = useState('');
+    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy } = useOrderDraft();
+    const pending = useRef(submission);
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
     const inFlight = useRef(false);
@@ -29,22 +31,39 @@ export default function OrderReviewScreen() {
         setError('');
 
         try {
+            const payload = JSON.stringify({
+                pharmacyId,
+                deliveryAddress: address.trim(),
+                deliveryLatitude: latitude,
+                deliveryLongitude: longitude,
+                items: medicines.map((medicineName) => ({ medicineName, quantity: 1 })),
+                requiresPrescription: Boolean(prescriptionAsset),
+            });
+            // Keep the key for an identical uncertain submission across retries. The
+            // server binds it to both the authenticated customer and exact payload.
+            const payloadHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, payload);
+            const previous = pending.current ?? submission;
+            const key = previous?.payloadHash === payloadHash ? previous.key : Crypto.randomUUID();
+            pending.current = { key, payloadHash };
+            await setSubmission(pending.current);
             const order = await apiRequest<{ id: string }>('/orders', {
                 method: 'POST',
-                body: JSON.stringify({
-                    pharmacyId,
-                    deliveryAddress: address.trim(),
-                    deliveryLatitude: latitude,
-                    deliveryLongitude: longitude,
-                    items: medicines.map((medicineName) => ({ medicineName, quantity: 1 })),
-                }),
+                headers: { 'Idempotency-Key': key },
+                body: payload,
             });
             if (!order.id) throw new Error('Missing order ID');
+            if (prescriptionAsset) await uploadPrescriptionForOrder(order.id, prescriptionAsset);
+            pending.current = undefined;
+            await setSubmission(undefined);
+            setPrescriptionAsset(undefined);
+            setMedicines([]);
+            setPharmacy(undefined);
+            setAddress('');
             router.replace({ pathname: '/order-confirmation', params: { orderId: order.id } });
         } catch {
             inFlight.current = false;
             setSending(false);
-            setError('تعذر تأكيد إرسال الطلب. تحقّق من الاتصال وتسجيل الدخول وتوفر الصيدلية.');
+            setError('تعذر إكمال الطلب. أعيدي المحاولة بنفس التفاصيل حتى لا يتكرر الطلب');
         }
     };
 

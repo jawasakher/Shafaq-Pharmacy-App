@@ -8,9 +8,12 @@ import { PrimaryButton } from '@/components/ui/primary-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { apiRequest } from '@/services/api-client';
+import { getCurrentUser } from '@/lib/auth';
+import { orderStatusLabel } from '@/services/orders';
+import { PrescriptionReviewCard } from '@/components/prescriptions/prescription-cards';
 
 type Item = { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null };
-type Assignment = { id: string; orderId: string; status: 'OFFERED' | 'ACTIVE'; order: { id: string; status: string; items: Item[] } };
+type Assignment = { id: string; orderId: string; status: 'OFFERED' | 'ACTIVE'; order: { id: string; status: string; items: Item[]; totalAmount?: string | null; currency?: string; deliveries?: { id: string; status: string }[]; } };
 type QueueResponse = { success: boolean; data: { items: Assignment[] } };
 type QuoteEntry = { available: boolean; price: string };
 
@@ -21,6 +24,8 @@ function normalizePrice(value: string) {
 export default function PharmacistDashboardScreen() {
   const [offers, setOffers] = useState<Assignment[]>([]);
   const [reviewing, setReviewing] = useState<Assignment[]>([]);
+  const [active, setActive] = useState<Assignment[]>([]);
+  const [role, setRole] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, QuoteEntry>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -32,16 +37,21 @@ export default function PharmacistDashboardScreen() {
     setLoading(true);
     setError('');
     try {
-      const [incoming, accepted] = await Promise.all([
+      const [incoming, accepted, activeOrders, user] = await Promise.all([
         apiRequest<QueueResponse>('/pharmacy/assignments/offers'),
         apiRequest<QueueResponse>('/pharmacy/assignments/reviewing'),
+        apiRequest<QueueResponse>('/pharmacy/assignments/active'),
+        getCurrentUser(),
       ]);
-      if (!incoming.success || !accepted.success) throw new Error('Queue unavailable');
+      if (!incoming.success || !accepted.success || !activeOrders.success) throw new Error('Queue unavailable');
       setOffers(incoming.data.items);
       setReviewing(accepted.data.items);
+      setActive(activeOrders.data.items);
+      setRole(user?.role);
     } catch {
       setOffers([]);
       setReviewing([]);
+      setActive([]);
       setError('تعذّر تحميل الطلبات، تحقّق من الاتصال والجلسة ثم حاول مجدداً');
     } finally {
       setLoading(false);
@@ -100,6 +110,20 @@ export default function PharmacistDashboardScreen() {
     });
   };
 
+  const advance = (path: string, success: string) => runAction(async () => {
+    await apiRequest(path, { method: 'POST' });
+    setNotice(success);
+    await loadQueue();
+  });
+
+  const transfer = (assignment: Assignment) => runAction(async () => {
+    const result = await apiRequest<{ status: string }>(`/orders/${assignment.orderId}/transfer`, {
+      method: 'POST', body: JSON.stringify({}),
+    });
+    setNotice(result.status === 'NO_PHARMACY_AVAILABLE' ? 'لا توجد صيدلية مؤهلة لاستلام الطلب' : 'تم تقديم عرض التحويل للصيدلية التالية');
+    await loadQueue();
+  });
+
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea}>
@@ -136,8 +160,26 @@ export default function PharmacistDashboardScreen() {
               {entry(item).available && <TextInput accessibilityLabel={`سعر الوحدة ${item.medicineName}`} placeholder="سعر الوحدة بالليرة السورية" keyboardType="decimal-pad"
                 textAlign="right" value={entry(item).price} onChangeText={price => changeEntry(item, { price })} editable={!busy} style={styles.input} />}
             </View>)}
+            {role === 'PHARMACIST' && <PrescriptionReviewCard orderId={assignment.orderId}/>}
+            <PrimaryButton title="تحويل الطلب" onPress={() => void transfer(assignment)} disabled={busy || loading}/>
             <PrimaryButton title="تقديم عرض السعر" onPress={() => { void quote(assignment); }} disabled={busy || loading} />
           </ShafaqCard>)}
+          <ThemedText style={styles.heading}>طلبات قيد التنفيذ</ThemedText>
+          {!loading && !error && !active.length && <ThemedText style={styles.subtitle}>لا توجد طلبات قيد التنفيذ</ThemedText>}
+          {active.map(assignment => {
+            const status = assignment.order.status;
+            const delivery = assignment.order.deliveries?.[0];
+            return <ShafaqCard key={assignment.id} variant="elevated" style={styles.orderCard}>
+              <ThemedText style={styles.orderId}>طلب #{assignment.orderId.slice(0,8)}</ThemedText>
+              <ThemedText style={styles.item}>{orderStatusLabel(status)}</ThemedText>
+              {assignment.order.items.map(item => <ThemedText key={item.id} style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>)}
+              {assignment.order.totalAmount != null && <ThemedText style={styles.item}>الإجمالي {assignment.order.totalAmount} {assignment.order.currency}</ThemedText>}
+              {status === 'PAID' && <PrimaryButton title="بدء تجهيز الطلب" disabled={busy || loading} onPress={() => void advance(`/orders/${assignment.orderId}/prepare`, 'بدأ تجهيز الطلب')}/>}
+              {status === 'PHARMACY_PREPARING' && <PrimaryButton title="تأكيد اكتمال التجهيز" disabled={busy || loading} onPress={() => void advance(`/orders/${assignment.orderId}/ready`, 'الطلب جاهز للاستلام')}/>}
+              {status === 'READY_FOR_PICKUP' && !delivery && <PrimaryButton title="طلب مندوب التوصيل" disabled={busy || loading} onPress={() => void advance(`/pharmacy-delivery/orders/${assignment.orderId}/dispatch`, 'تم طلب التوصيل')}/>}
+              {delivery?.status === 'ARRIVED_AT_PHARMACY' && <PrimaryButton title="تأكيد تسليم الطلب للمندوب" disabled={busy || loading} onPress={() => void advance(`/pharmacy-delivery/orders/${assignment.orderId}/handover`, 'تم تأكيد تسليم الطلب للمندوب')}/>}
+            </ShafaqCard>;
+          })}
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
