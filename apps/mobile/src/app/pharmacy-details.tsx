@@ -1,6 +1,6 @@
 
 import { router, useLocalSearchParams, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { apiRequest } from '@/services/api-client';
 import {
     Pressable,
@@ -29,16 +29,18 @@ export default function PharmacyDetailsScreen() {
     const [detail, setDetail] = useState<{id:string;pharmacy:OrderPharmacy}|null>(null);
     const [loading,setLoading] = useState(true);
     const [error,setError] = useState(false);
-    const [reload,setReload] = useState(0);
-    useFocusEffect(useCallback(()=>{
-        const controller=new AbortController();setDetail(null);setLoading(true);setError(false);
-        if(!pharmacyId){setLoading(false);setError(true);return ()=>controller.abort();}
+    const latest=useRef<AbortController|null>(null);
+    const focused=useRef(false);
+    const refresh=useCallback(()=>{
+        if(!focused.current)return;
+        latest.current?.abort(); const controller=new AbortController();latest.current=controller;setDetail(null);setLoading(true);setError(false);
+        if(!pharmacyId){setLoading(false);setError(true);return;}
         apiRequest<{success:boolean;data:OrderPharmacy&{address:string|null;approvalStatus:string}}>(`/pharmacies/${encodeURIComponent(pharmacyId)}`,{signal:controller.signal,anonymous:true}).then(response=>{
             if(!response.success||response.data.id!==pharmacyId||response.data.approvalStatus!=='APPROVED')throw Error('Unavailable pharmacy');
             if(!controller.signal.aborted)setDetail({id:pharmacyId,pharmacy:{id:response.data.id,name:response.data.name,address:response.data.address??'',operationalStatus:response.data.operationalStatus}});
         }).catch(()=>{if(!controller.signal.aborted)setError(true);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
-        return()=>{controller.abort();setDetail(null);};
-    },[pharmacyId,reload]));
+    },[pharmacyId]);
+    useFocusEffect(useCallback(()=>{focused.current=true;refresh();return()=>{focused.current=false;latest.current?.abort();setDetail(null);};},[refresh]));
     const pharmacy = detail && detail.id===pharmacyId ? detail.pharmacy : undefined;
 
     const hasLocation =
@@ -71,7 +73,7 @@ export default function PharmacyDetailsScreen() {
                             {loading ? 'يرجى الانتظار' : 'قد تكون الصيدلية غير متاحة تحقق من الاتصال أو اختر صيدلية أخرى'}
                         </ThemedText>
 
-                        {error && <Pressable onPress={()=>setReload(v=>v+1)} style={styles.errorButton}><ThemedText style={styles.errorButtonText}>إعادة المحاولة</ThemedText></Pressable>}
+                        {error && <Pressable onPress={refresh} style={styles.errorButton}><ThemedText style={styles.errorButtonText}>إعادة المحاولة</ThemedText></Pressable>}
                         <Pressable
                             onPress={() => router.back()}
                             style={styles.errorButton}
