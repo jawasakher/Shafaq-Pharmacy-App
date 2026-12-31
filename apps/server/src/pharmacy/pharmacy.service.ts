@@ -393,7 +393,7 @@ export class PharmacyService {
                 },
                 data: {
                     approvalStatus: nextStatus,
-                    ...(nextStatus === 'SUSPENDED'
+                    ...(nextStatus === 'SUSPENDED' || expectedStatus === 'SUSPENDED'
                         ? {
                             operationalStatus: 'CLOSED',
                         }

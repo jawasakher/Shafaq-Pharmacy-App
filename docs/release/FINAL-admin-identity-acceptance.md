@@ -1,0 +1,15 @@
+# Final acceptance — identity, MFA, administration
+
+## Evidence and contracts
+- Authentication policy (`apps/server/docs/08-authentication-policy.md` §§2–10), permission matrix §12 and state-transition matrix §§1–4 prescribe admin MFA, no arbitrary state mutation, and explicit pharmacy/driver approvals. API contract updated to match opaque sessions and actual administrative paths; administrative views return metadata, never clinical text or unfiltered audit JSON.
+- Enrollment previously wrote a candidate secret directly onto the user, allowing parallel PRE_MFA attempts to overwrite enrollment. The new forward-only nullable session field binds the encrypted candidate to the live originating token, supports idempotent retries, clears abandoned/revoked material and atomically promotes/audits the successful MFA. Global user locking serializes promotion. OTP and TOTP codes, keys and token plaintext are never written to audit events.
+- Logout now revokes the authenticated session, removes all of that user's device registrations and creates an audit event in one locked transaction. A DB outage is not reported as successful revocation. No actual provider call is needed.
+- Admin pharmacy/driver approval mutations follow the published matrix. Administrative approvals and pharmacy operating-state changes are audited in the same DB transaction. Restore approval leaves the pharmacy closed and driver offline; an explicit subsequent operation is required. Active/unresolved driver custody blocks approval changes rather than silently changing delivery ownership or availability.
+- Admin dashboard and paged metadata views distinguish loading, true empty data and failed reads. All moderation actions require explicit confirmation. No arbitrary user-role mutation or consultation content access. Admin logout is visible. Shared client consultation route is available only to CUSTOMER and PHARMACIST, with server-side assignment checks.
+
+## Residual policy and environment requirements
+- Actual phone-ownership proof requires an approved SMS provider or separately verified enrollment/recovery procedure; current approved-adapter discussion remains email-based. Do not treat mailbox OTP as proof of phone ownership. Real OTP/provider delivery and real secrets were never used in this audit.
+- MFA recovery, reset authorization, lost device and compromised account escalation need an approved recovery runbook; no bypass/reset endpoint was invented.
+- User role/account administration and free-text administrative approval rationale are unspecified; list safe user metadata but do not grant arbitrary role mutation. Audit records state change and actor; do not solicit/store arbitrary sensitive reason text.
+- Administrative suspension with unresolved custody/active delivery and payments requires a human-approved resolution/reassignment procedure. No inferred payment/cash/custody action.
+- Physical Android device, production credentials, approved payment/supply policy and real storage/notifications remain independent release requirements. Passing isolated tests is not production readiness.

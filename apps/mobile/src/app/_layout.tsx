@@ -43,10 +43,10 @@ export default function RootLayout() {
         const generation = sessionGeneration.current;
         try {
             const result = await verifyServerSession();
+            if(retryNotifications && result.valid && result.user && APP_ENVIRONMENT === 'production' && Platform.OS !== 'web') void registerForPushNotificationsAsync();
             if (generation !== sessionGeneration.current) return;
             setSessionUser(result.valid ? result.user ?? null : null);
             setSessionOffline(Boolean(result.offline));
-            if(retryNotifications && result.valid && result.user && APP_ENVIRONMENT === 'production' && Platform.OS !== 'web') void registerForPushNotificationsAsync();
         } catch {
             if (generation === sessionGeneration.current) { setSessionUser(null); setSessionOffline(true); }
         } finally { setSessionReady(true); }
