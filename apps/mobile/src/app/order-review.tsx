@@ -17,15 +17,19 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy } = useOrderDraft();
+    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy, isRestoring, prescriptionExpected } = useOrderDraft();
     const pending = useRef(submission);
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
     const inFlight = useRef(false);
-    const hasDraft = Boolean(pharmacy && pharmacy.id === pharmacyId && medicines.length && latitude && longitude);
+    const hasDraft = Boolean(!isRestoring && pharmacy && pharmacy.id === pharmacyId && medicines.length && latitude && longitude);
 
     const handleConfirmOrder = async () => {
         if (inFlight.current || !hasDraft || !address.trim()) return;
+        if (prescriptionExpected && !prescriptionAsset) {
+            setError('أعيدي تحديد صورة الوصفة الأصلية قبل متابعة الطلب');
+            return;
+        }
         inFlight.current = true;
         setSending(true);
         setError('');
@@ -37,13 +41,19 @@ export default function OrderReviewScreen() {
                 deliveryLatitude: latitude,
                 deliveryLongitude: longitude,
                 items: medicines.map((medicineName) => ({ medicineName, quantity: 1 })),
-                requiresPrescription: Boolean(prescriptionAsset),
+                requiresPrescription: Boolean(prescriptionExpected || prescriptionAsset),
             });
             // Keep the key for an identical uncertain submission across retries. The
             // server binds it to both the authenticated customer and exact payload.
             const payloadHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, payload);
             const previous = pending.current ?? submission;
-            const key = previous?.payloadHash === payloadHash ? previous.key : Crypto.randomUUID();
+            if (previous && previous.payloadHash !== payloadHash) {
+                setError('هناك طلب سابق غير مؤكد راجعي طلباتي أولاً ولا تبدئي طلباً جديداً قبل التحقق');
+                inFlight.current = false;
+                setSending(false);
+                return;
+            }
+            const key = previous?.key ?? Crypto.randomUUID();
             pending.current = { key, payloadHash };
             await setSubmission(pending.current);
             const order = await apiRequest<{ id: string }>('/orders', {
