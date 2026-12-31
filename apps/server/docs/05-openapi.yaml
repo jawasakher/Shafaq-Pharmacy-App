@@ -30,7 +30,29 @@ security:
   - bearerAuth: []
 
 paths:
+  /:
+    servers:
+      - url: /
+    get:
+      tags: [Health]
+      security: []
+      summary: Public API process greeting
+      responses:
+        '200':
+          description: Plain-text service greeting
+  /health/live:
+    servers:
+      - url: /
+    get:
+      tags: [Health]
+      security: []
+      summary: API process liveness independent of database readiness
+      responses:
+        '200':
+          description: Process is live
   /health:
+    servers:
+      - url: /
     get:
       tags: [Health]
       security: []
@@ -265,6 +287,49 @@ paths:
               schema:
                 $ref: '#/components/schemas/PharmacyListResponse'
 
+  /pharmacies/my-memberships:
+    get:
+      tags: [Pharmacies]
+      summary: List authenticated owner's or pharmacist's matching active memberships
+      responses:
+        '200':
+          description: Scoped pharmacy memberships
+        '403':
+          description: Eligible pharmacy membership required
+  /pharmacies/{pharmacyId}/pharmacists:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    get:
+      tags: [Pharmacies]
+      summary: List pharmacists for owner-controlled pharmacy or MFA admin
+      responses:
+        '200':
+          description: Scoped member metadata
+        '403':
+          description: Owner membership or administrator authorization required
+    post:
+      tags: [Pharmacies]
+      summary: Add pharmacist to authorized pharmacy; backend membership validation
+      responses:
+        '201':
+          description: Membership created
+        '403':
+          description: Authorization required
+  /pharmacies/{pharmacyId}/pharmacists/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+      - name: userId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [Pharmacies]
+      summary: Deactivate an authorized pharmacist membership and revoke access
+      responses:
+        '200':
+          description: Membership revoked
+        '403':
+          description: Authorization required
   /pharmacies/{pharmacyId}:
     parameters:
       - $ref: '#/components/parameters/PharmacyId'
@@ -309,6 +374,115 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
+
+  /pharmacies/admin/applications:
+    get:
+      tags: [Admin]
+      deprecated: true
+      summary: Legacy MFA administrator application list
+      responses:
+        '200':
+          description: Authorized application metadata
+        '403':
+          description: MFA admin required
+  /pharmacies/admin/{pharmacyId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: MFA administrator requests approve under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/admin/{pharmacyId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: MFA administrator requests reject under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/admin/{pharmacyId}/suspend:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: MFA administrator requests suspend under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/admin/{pharmacyId}/open:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: MFA administrator requests open under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/admin/{pharmacyId}/close:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: MFA administrator requests close under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/{pharmacyId}/open:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Pharmacies]
+      deprecated: false
+      summary: Authorized pharmacy owner requests open under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
+  /pharmacies/{pharmacyId}/close:
+    parameters:
+      - $ref: '#/components/parameters/PharmacyId'
+    post:
+      tags: [Pharmacies]
+      deprecated: false
+      summary: Authorized pharmacy owner requests close under server-side state rules
+      responses:
+        '201':
+          description: State change committed
+        '403':
+          description: Authorization required
+        '409':
+          description: Invalid or conflicting transition
 
   /orders:
     get:
@@ -565,6 +739,39 @@ paths:
           description: Scoped historical assignments
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /orders/{orderId}/prepare:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      summary: Authorized responsible pharmacy requests prepare transition
+      description: Real monetary fulfillment blocked pending verified settlement policy. Marked PostgreSQL test mode only exercises synthetic paid fixtures.
+      responses:
+        '200':
+          description: Legal transition committed only on guarded synthetic paid fixture
+        '403':
+          description: Pharmacy authorization required
+        '409':
+          description: Invalid status, payment, custody or prescription state
+        '503':
+          description: PAYMENT_SETTLEMENT_UNVERIFIED
+  /orders/{orderId}/ready:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      summary: Authorized responsible pharmacy requests ready transition
+      description: Real monetary fulfillment blocked pending verified settlement policy. Marked PostgreSQL test mode only exercises synthetic paid fixtures.
+      responses:
+        '200':
+          description: Legal transition committed only on guarded synthetic paid fixture
+        '403':
+          description: Pharmacy authorization required
+        '409':
+          description: Invalid status, payment, custody or prescription state
+        '503':
+          description: PAYMENT_SETTLEMENT_UNVERIFIED
 
   /orders/{orderId}/review:
     parameters:
@@ -2581,6 +2788,77 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /app-updates/latest:
+    get:
+      security: []
+      tags: [Notifications]
+      summary: Read canonical verified production release metadata only
+      parameters:
+        - name: platform
+          in: query
+          schema: { type: string, enum: [android] }
+        - name: version
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Canonical production release metadata and SHA-256 digest; no binary/device verification claim
+        '503':
+          description: Released artifact unverified or update provider disabled
+  /app-updates/notify:
+    post:
+      tags: [Admin]
+      deprecated: true
+      summary: Arbitrary update broadcast intentionally disabled
+      responses:
+        '503':
+          description: Direct broadcasts disabled; only verified production GitHub release events may trigger notifications
+  /webhooks/github:
+    post:
+      security: []
+      tags: [Notifications]
+      summary: HMAC-verified GitHub production release event; version claimed once
+      parameters:
+        - name: x-hub-signature-256
+          in: header
+          required: true
+          schema: { type: string }
+        - name: x-github-event
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Verified event processed once, or ignored if not a production published release
+        '401':
+          description: Invalid signature
+        '503':
+          description: Release notifications disabled
+  /devices/push-token:
+    post:
+      tags: [Notifications]
+      summary: Register authenticated account device after explicit persisted consent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, platform]
+              properties:
+                token: { type: string, maxLength: 200 }
+                platform: { type: string, enum: [android, ios] }
+      responses:
+        '200':
+          description: Device registered with renewed consent
+        '400':
+          description: Invalid device token
+        '403':
+          description: Opt-in required
+        '409':
+          description: Device token already belongs to another account
+        '503':
+          description: Registration unavailable
   /devices/notification-preference:
     get:
       tags: [Notifications]
