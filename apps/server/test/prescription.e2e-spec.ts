@@ -34,6 +34,7 @@ describe('Prescription API (e2e)', () => {
         (++phoneSequence);
 
     beforeEach(async () => {
+        process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex');
         storagePath = await mkdtemp(join(tmpdir(), 'shafaq-prescription-e2e-'));
         vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
         vi.stubEnv('SHAFAQ_PRESCRIPTION_MAX_BYTES', String(1024 * 1024));

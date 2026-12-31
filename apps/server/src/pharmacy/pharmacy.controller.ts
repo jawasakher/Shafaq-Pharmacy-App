@@ -9,7 +9,7 @@ import {
     UseGuards,
 } from '@nestjs/common';
 
-import { IdentityGuard } from '../identity/identity.guard.js';
+import { CustomerIdentityGuard } from '../identity/customer-identity.guard.js';
 import { InternalIdentityGuard } from '../identity/internal-identity.guard.js';
 import { Roles } from '../identity/roles.decorator.js';
 import { RolesGuard } from '../identity/roles.guard.js';
@@ -200,7 +200,8 @@ export class PharmacyController {
         };
     }
 
-    @UseGuards(IdentityGuard)
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
     @Post('applications')
     async submitApplication(
         @Req() request: { user: { id: string } },

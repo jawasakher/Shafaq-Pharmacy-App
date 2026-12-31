@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { PrismaModule } from '../prisma/prisma.module.js';
+import { CustomerIdentityGuard } from './customer-identity.guard.js';
 import { AuthRateLimitService } from './auth-rate-limit.service.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { EmailJsOtpDeliveryService } from './emailjs-otp-delivery.service.js';
@@ -22,6 +23,7 @@ import { TotpService } from './totp.service.js';
     AuthRateLimitService,
     AuthSessionService,
     IdentityGuard,
+    CustomerIdentityGuard,
     InternalIdentityGuard,
     MfaIdentityGuard,
     RolesGuard,
@@ -35,6 +37,13 @@ import { TotpService } from './totp.service.js';
       useExisting: EmailJsOtpDeliveryService,
     },
   ],
-  exports: [AuthSessionService, IdentityGuard, InternalIdentityGuard, MfaIdentityGuard, RolesGuard],
+  exports: [
+    AuthSessionService,
+    IdentityGuard,
+    CustomerIdentityGuard,
+    InternalIdentityGuard,
+    MfaIdentityGuard,
+    RolesGuard,
+  ],
 })
 export class IdentityModule {}
