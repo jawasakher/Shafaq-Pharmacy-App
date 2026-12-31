@@ -353,6 +353,9 @@ describe('Orders API (e2e)', () => {
             const races = await Promise.all([pharmacyPost('ready'), pharmacyPost('ready')]);
             expect(races.map(r => r.status).sort((a,b) => a-b)).toEqual([200,409]);
             expect(await prisma.orderStateHistory.count({ where: { orderId, newState: 'READY_FOR_PICKUP' } })).toBe(1);
+            expect(await prisma.notification.count({where:{userId:customer.userId,type:'ORDER_STATUS',body:'طلبك جاهز للاستلام من الصيدلية'}})).toBe(1);
+            expect(await prisma.notification.count({where:{userId:stranger.userId,type:'ORDER_STATUS'}})).toBe(0);
+            expect(await prisma.notification.count({where:{userId:outsider.id,type:'ORDER_STATUS'}})).toBe(0);
             const active = await request(app.getHttpServer()).get('/api/v1/pharmacy/assignments/active')
                 .set('Authorization', `Bearer ${pharmacyToken}`).expect(200);
             expect(active.body.data.items).toEqual(expect.arrayContaining([expect.objectContaining({ orderId })]));
