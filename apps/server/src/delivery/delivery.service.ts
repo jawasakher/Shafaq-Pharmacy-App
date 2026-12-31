@@ -5,6 +5,7 @@ import {
 import { randomInt, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { Prisma, DeliveryStatus, OrderStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
 import { UpdateLocationDto } from './dto/update-location.dto.js';
 
 type Tx = Prisma.TransactionClient;
@@ -59,6 +60,25 @@ export class DeliveryService {
     return order;
   }
 
+  // A synthetic PAID record is useful to exercise the downstream state
+  // machine, but may not silently overwrite pricing/currency evidence.
+  private async paidSnapshot(tx: Tx, orderId: string) {
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId },
+      select: { medicineSubtotal: true, deliveryFee: true, totalAmount: true, currency: true, payments: {
+        select: { status: true, paidAt: true, amount: true, currency: true },
+      } } });
+    const paid = order.payments.filter(payment => payment.status === 'PAID');
+    if (!order.medicineSubtotal || order.medicineSubtotal.lt(0) ||
+        !order.deliveryFee || order.deliveryFee.lt(0) || !order.totalAmount ||
+        !order.medicineSubtotal.plus(order.deliveryFee).eq(order.totalAmount) ||
+        !/^[A-Z]{3}$/.test(order.currency) || paid.length !== 1 || !paid[0]?.paidAt ||
+        !paid[0].amount.eq(order.totalAmount) || paid[0].currency !== order.currency ||
+        order.payments.some(payment => ['UNKNOWN','REFUND_PENDING','REFUNDED','PARTIALLY_REFUNDED'].includes(payment.status))) {
+      throw new ConflictException('Valid confirmed payment and pricing snapshot are required');
+    }
+    return { deliveryFee: order.deliveryFee, currency: order.currency };
+  }
+
   private async recordState(tx: Tx, deliveryId: string, from: DeliveryStatus | null, to: DeliveryStatus, actorId: string) {
     await tx.deliveryStateHistory.create({
       data: { deliveryId, previousState: from, newState: to, actorId },
@@ -80,6 +100,9 @@ export class DeliveryService {
     await tx.orderStateHistory.create({ data: {
       orderId, previousState: from, newState: to, actorId, reason: 'Delivery workflow',
     } });
+    const order = await tx.order.findUniqueOrThrow({where:{id:orderId},select:{customerId:true}});
+    const statusText:Partial<Record<OrderStatus,string>>={IN_DELIVERY:'طلبك قيد التوصيل',DELIVERED:'تم التسليم',COMPLETED:'اكتمل الطلب'};
+    await tx.notification.create({data:{userId:order.customerId,type:'ORDER_STATUS',title:'تحديث حالة الطلب',body:statusText[to] ?? 'تم تحديث حالة طلبك'}});
   }
 
   async getProfile(userId: string) {
@@ -120,10 +143,12 @@ export class DeliveryService {
   }
 
   async dispatch(userId: string, orderId: string) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       await this.lockOrder(tx, orderId);
       const order = await this.pharmacyOrder(tx, userId, orderId);
       if (order.status !== 'READY_FOR_PICKUP') throw new ConflictException('Order is not ready for pickup');
+      await this.paidSnapshot(tx,orderId);
       const pharmacy = order.assignments[0].pharmacy;
       if (!pharmacy.address || order.deliveryFee === null) throw new ConflictException('Delivery pricing or pickup address missing');
       let delivery = await tx.delivery.findFirst({ where: { orderId, status: { not: 'COMPLETED' } } });
@@ -161,6 +186,7 @@ export class DeliveryService {
   }
 
   async pharmacyHandover(userId: string, orderId: string) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       const order = await this.pharmacyOrder(tx, userId, orderId);
       const delivery = await tx.delivery.findFirst({ where: { orderId, status: 'ARRIVED_AT_PHARMACY' } });
@@ -184,6 +210,7 @@ export class DeliveryService {
   }
 
   async acceptDeliveryOffer(userId: string, offerId: string) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
       if (driver.availability !== 'AVAILABLE') throw new ConflictException('Driver is not available');
@@ -196,6 +223,7 @@ export class DeliveryService {
       if (!offer) throw new ConflictException('Delivery offer is no longer available');
       const delivery = await tx.delivery.findUniqueOrThrow({ where: { id: offer.deliveryId } });
       if (delivery.status !== 'SEARCHING_FOR_DRIVER' || delivery.driverId) throw new ConflictException('Delivery already assigned');
+      await this.paidSnapshot(tx,delivery.orderId);
       if (await tx.delivery.count({ where: { driverId: driver.id, status: { not: 'COMPLETED' } } })) throw new ConflictException('Driver already has a delivery');
       await tx.deliveryOffer.update({ where: { id: offer.id }, data: { status: 'ACCEPTED', acceptedAt: new Date() } });
       await tx.deliveryOffer.updateMany({ where: { deliveryId: delivery.id, status: 'OFFERED', id: { not: offer.id } }, data: { status: 'CANCELLED' } });
@@ -221,6 +249,7 @@ export class DeliveryService {
   }
 
   async advance(userId: string, deliveryId: string, target: unknown) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
       await this.lockDelivery(tx, deliveryId);
@@ -232,6 +261,7 @@ export class DeliveryService {
   }
 
   async pickupDelivery(userId: string, deliveryId: string) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
       await this.lockDelivery(tx, deliveryId);
@@ -250,6 +280,7 @@ export class DeliveryService {
   }
 
   async issueOtp(userId: string, deliveryId: string) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       await this.lockDelivery(tx, deliveryId);
       const delivery = await tx.delivery.findFirst({ where: { id: deliveryId, order: { customerId: userId } } });
@@ -270,6 +301,7 @@ export class DeliveryService {
   }
 
   async verifyOtp(userId: string, deliveryId: string, otp: unknown) {
+    requireVerifiedSettlement();
     if (typeof otp !== 'string' || !/^\d{6}$/.test(otp)) throw new BadRequestException('Invalid OTP');
     const result = await this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
@@ -293,8 +325,7 @@ export class DeliveryService {
         } });
         return null;
       }
-      const order = await tx.order.findUniqueOrThrow({ where: { id: delivery.orderId }, select: { deliveryFee: true, currency: true } });
-      if (order.deliveryFee === null || order.deliveryFee.lt(0)) throw new ConflictException('Delivery fee missing');
+      const order = await this.paidSnapshot(tx,delivery.orderId);
       await tx.deliveryOtp.update({ where: { id: challenge.id }, data: { status: 'CONSUMED', consumedAt: new Date() } });
       await this.transition(tx, deliveryId, 'OTP_PENDING', 'DELIVERED', userId, { deliveredAt: new Date() });
       await this.orderTransition(tx, delivery.orderId, 'IN_DELIVERY', 'DELIVERED', userId);
@@ -323,13 +354,18 @@ export class DeliveryService {
   }
 
   async reportCashException(userId: string, deliveryId: string, receivedAmount: unknown) {
+    requireVerifiedSettlement();
     if (typeof receivedAmount !== 'number' || !Number.isFinite(receivedAmount) || receivedAmount < 0 ||
         Math.round(receivedAmount * 100) / 100 !== receivedAmount) throw new BadRequestException('Invalid received amount');
     return this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
+      const preliminary = await this.scopedDelivery(tx,driver.id,deliveryId);
+      await this.lockOrder(tx,preliminary.orderId);
       await this.lockDelivery(tx, deliveryId);
       const delivery = await this.scopedDelivery(tx, driver.id, deliveryId);
       const cash = await tx.cashCollection.findUnique({where:{deliveryId}});
+      const pricing = await this.paidSnapshot(tx,delivery.orderId);
+      if (cash && (!cash.expectedAmount.eq(pricing.deliveryFee) || cash.currency !== pricing.currency)) throw new ConflictException('Cash pricing snapshot mismatch');
       if (delivery.status !== 'CASH_PENDING' || !cash || cash.status !== 'DUE')
         throw new ConflictException('Cash resolution is unavailable');
       if (cash.expectedAmount.eq(receivedAmount) || cash.expectedAmount.lt(receivedAmount))
@@ -343,6 +379,7 @@ export class DeliveryService {
   }
 
   async completeDelivery(userId: string, deliveryId: string, receivedAmount: unknown) {
+    requireVerifiedSettlement();
     return this.prisma.$transaction(async tx => {
       const driver = await this.approvedDriver(tx, userId, true);
       const preliminary = await this.scopedDelivery(tx, driver.id, deliveryId);
@@ -350,6 +387,8 @@ export class DeliveryService {
       await this.lockDelivery(tx, deliveryId);
       const delivery = await this.scopedDelivery(tx, driver.id, deliveryId);
       const cash = await tx.cashCollection.findUnique({ where: { deliveryId } });
+      const pricing = await this.paidSnapshot(tx,delivery.orderId);
+      if (cash && (!cash.expectedAmount.eq(pricing.deliveryFee) || cash.currency !== pricing.currency)) throw new ConflictException('Cash pricing snapshot mismatch');
       if (delivery.status !== 'CASH_PENDING' || !cash || !['DUE', 'NOT_DUE'].includes(cash.status))
         throw new ConflictException('Cash resolution is unavailable');
       if (typeof receivedAmount !== 'number' || !Number.isFinite(receivedAmount) || receivedAmount < 0 ||

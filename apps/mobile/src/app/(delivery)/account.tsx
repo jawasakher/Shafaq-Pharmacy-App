@@ -16,7 +16,7 @@ export default function DeliveryAccountScreen() {
   const [busy,setBusy] = useState(false);
   const load = useCallback(async () => {
     try {setAvailability((await apiRequest<{data:{availability:string}}>('/driver/me')).data.availability); setError('');}
-    catch {setError('تعذر تحميل حالة التواجد');}
+    catch {setAvailability(null);setError('تعذر تحميل حالة التواجد');}
   },[]);
   useFocusEffect(useCallback(() => {void load();},[load]));
   const toggle = async () => {
@@ -42,7 +42,7 @@ export default function DeliveryAccountScreen() {
             <View style={styles.avatarCircle}>
               <ThemedText style={styles.avatarEmoji}>🚗</ThemedText>
             </View>
-            <ThemedText style={styles.profileName}>سائق توصيل معتمد</ThemedText>
+            <ThemedText style={styles.profileName}>حساب سائق التوصيل</ThemedText>
             <ThemedText style={styles.profileRole}>{availability === "AVAILABLE" ? "متاح" : availability === "OFFLINE" ? "غير متاح" : availability === "BUSY" ? "مشغول برحلة" : "الحالة غير متاحة"}</ThemedText>
 
             {error ? <ThemedText>{error}</ThemedText> : null}
