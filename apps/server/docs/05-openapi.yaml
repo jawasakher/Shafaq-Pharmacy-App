@@ -542,6 +542,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaymentResponse'
 
+  /payments/webhook:
+    post:
+      tags: [Payments]
+      security: []
+      summary: Disabled legacy payment webhook
+      deprecated: true
+      description: |
+        Real provider integration is not available until its official contract
+        is verified. This route never processes or persists incoming events
+        and never changes order/payment state.
+      responses:
+        '503':
+          description: PAYMENT_PROVIDER_UNAVAILABLE
+
   /payments/webhooks/{provider}:
     parameters:
       - name: provider
@@ -552,8 +566,9 @@ paths:
     post:
       tags: [Payments]
       security: []
-      summary: Receive a verified payment provider webhook
+      summary: Receive a verified payment provider webhook (future contract)
       description: |
+        Not implemented; real payment integration is disabled.
         Webhook events must be authenticated according to the provider's
         official contract, stored idempotently, and reconciled into the
         internal payment state machine. UNKNOWN is not treated as FAILED.
