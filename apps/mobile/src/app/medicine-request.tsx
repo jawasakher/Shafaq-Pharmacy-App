@@ -57,6 +57,13 @@ export default function MedicineRequestScreen() {
                         </ThemedText>
                     </View>
 
+                    {draft.submission && <Pressable accessibilityRole="button"
+                        onPress={() => router.push({ pathname: '/order-review', params: draft.pharmacy ? { pharmacyId: draft.pharmacy.id } : {} })}
+                        style={styles.inputCard}>
+                        <ThemedText style={styles.inputLabel}>هناك محاولة إرسال سابقة غير مؤكدة</ThemedText>
+                        <ThemedText>التحقق من الطلب السابق أو إنهاء المحاولة بأمان</ThemedText>
+                    </Pressable>}
+
                     <View style={styles.inputCard}>
                         <ThemedText style={styles.inputLabel}>
                             اسم الدواء

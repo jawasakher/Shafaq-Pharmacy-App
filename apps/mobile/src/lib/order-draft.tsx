@@ -15,6 +15,7 @@ function useDraftState(userId: string | undefined) {
     const [isRestoring, setRestoring] = useState(Boolean(userId));
     const [persistenceError, setPersistenceError] = useState(false);
     const writes = useRef<Promise<void>>(Promise.resolve());
+    const finalizing = useRef(false);
     useEffect(() => {
         let active = true;
         if (!userId) return;
@@ -35,7 +36,7 @@ function useDraftState(userId: string | undefined) {
         return task;
     }
     function change(next: Partial<Snapshot>) {
-        if (!userId || isRestoring) return;
+        if (!userId || isRestoring || finalizing.current) return;
         current.current = { ...current.current, ...next };
         setSnapshot(current.current);
         void persist(current.current).catch(() => undefined);
@@ -45,23 +46,41 @@ function useDraftState(userId: string | undefined) {
     function setDeliveryAddress(value: string) { change({deliveryAddress:value}); }
     function setLocation(value: DraftLocation | undefined) { change({location:value}); }
     function setPrescriptionAsset(asset: PrescriptionAsset | undefined) {
-        if (isRestoring) return;
+        if (isRestoring || finalizing.current) return;
         setAsset(asset);
+        // A pending prescription submission may need the image reselected but
+        // its required flag cannot silently become false before reconciliation.
+        if (current.current.submission && current.current.prescriptionExpected && !asset) return;
         change({prescriptionExpected:Boolean(asset)});
     }
-    async function setSubmission(value: DraftSubmission | undefined) {
-        if (isRestoring || !userId) throw new Error('لم تكتمل استعادة المسودة');
-        const next = { ...current.current, submission:value };
-        // Persist the key before a network write. A storage error must block submission.
+    async function reserveSubmission(value: DraftSubmission): Promise<DraftSubmission> {
+        if (isRestoring || !userId || finalizing.current) throw new Error('لم تكتمل استعادة المسودة');
+        const prior = current.current.submission;
+        if (prior && prior.payloadHash !== value.payloadHash) throw new Error('الطلب السابق غير مؤكد');
+        const reservation = prior ?? value;
+        const next = { ...current.current, submission: reservation };
+        // Claim synchronously before awaiting storage so another mounted screen
+        // or a queued edit cannot overwrite the reserved key with an empty key.
+        current.current = next;
+        setSnapshot(next);
         await persist(next);
-        current.current = next; setSnapshot(next);
+        return reservation;
     }
-    async function clearDraft() {
-        if (!userId) throw new Error('لا توجد جلسة مؤكدة');
-        await persist(empty());
-        current.current = empty(); setSnapshot(current.current); setAsset(undefined);
+    async function resolveSubmission(expectedKey: string, clearContents: boolean) {
+        if (!userId || finalizing.current || current.current.submission?.key !== expectedKey) {
+            throw new Error('الطلب السابق تغير لا يمكن مسح المسودة');
+        }
+        finalizing.current = true;
+        try {
+            const next = clearContents ? empty() : { ...current.current, submission: undefined };
+            // Only remove the reservation once its durable update succeeds.
+            await persist(next);
+            current.current = next;
+            setSnapshot(next);
+            if (clearContents) setAsset(undefined);
+        } finally { finalizing.current = false; }
     }
-    return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, setSubmission, clearDraft, isRestoring, persistenceError };
+    return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, persistenceError };
 }
 const OrderDraftContext = createContext<ReturnType<typeof useDraftState> | null>(null);
 

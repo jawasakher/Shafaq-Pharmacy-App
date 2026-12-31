@@ -9,7 +9,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
 import { useOrderDraft } from '@/lib/order-draft';
-import { apiRequest } from '@/services/api-client';
+import { ApiError, apiRequest } from '@/services/api-client';
 
 export default function OrderReviewScreen() {
     const { pharmacyId } = useLocalSearchParams<{
@@ -17,13 +17,13 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, prescriptionExpected, location, clearDraft, persistenceError } = useOrderDraft();
+    const { medicines, pharmacy, prescriptionAsset, submission, reserveSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, prescriptionExpected, location, resolveSubmission, persistenceError } = useOrderDraft();
     const latitude = location?.latitude; const longitude = location?.longitude;
-    const pending = useRef(submission);
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
     const inFlight = useRef(false);
-    const hasDraft = Boolean(!isRestoring && pharmacy && pharmacy.id === pharmacyId && medicines.length && latitude && longitude);
+    const selectedPharmacyId = pharmacyId ?? pharmacy?.id;
+    const hasDraft = Boolean(!isRestoring && pharmacy && pharmacy.id === selectedPharmacyId && medicines.length && latitude && longitude);
 
     const handleConfirmOrder = async () => {
         if (inFlight.current || !hasDraft || !address.trim()) return;
@@ -37,7 +37,7 @@ export default function OrderReviewScreen() {
 
         try {
             const payload = JSON.stringify({
-                pharmacyId,
+                pharmacyId: selectedPharmacyId,
                 deliveryAddress: address.trim(),
                 deliveryLatitude: latitude,
                 deliveryLongitude: longitude,
@@ -47,16 +47,15 @@ export default function OrderReviewScreen() {
             // Keep the key for an identical uncertain submission across retries. The
             // server binds it to both the authenticated customer and exact payload.
             const payloadHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, payload);
-            const previous = pending.current ?? submission;
+            const previous = submission;
             if (previous && previous.payloadHash !== payloadHash) {
                 setError('هناك طلب سابق غير مؤكد راجعي طلباتي أولاً ولا تبدئي طلباً جديداً قبل التحقق');
                 inFlight.current = false;
                 setSending(false);
                 return;
             }
-            const key = previous?.key ?? Crypto.randomUUID();
-            pending.current = { key, payloadHash };
-            await setSubmission(pending.current);
+            const reservation = await reserveSubmission({ key: Crypto.randomUUID(), payloadHash });
+            const key = reservation.key;
             const order = await apiRequest<{ id: string }>('/orders', {
                 method: 'POST',
                 headers: { 'Idempotency-Key': key },
@@ -64,8 +63,7 @@ export default function OrderReviewScreen() {
             });
             if (!order.id) throw new Error('Missing order ID');
             if (prescriptionAsset) await uploadPrescriptionForOrder(order.id, prescriptionAsset);
-            pending.current = undefined;
-            await clearDraft();
+            await resolveSubmission(key, true);
             router.replace({ pathname: '/order-confirmation', params: { orderId: order.id } });
         } catch {
             inFlight.current = false;
@@ -74,16 +72,34 @@ export default function OrderReviewScreen() {
         }
     };
 
-    const reconcile = async () => {
-        const active = pending.current ?? submission;
-        if (!active || sending) return;
+    const reconcile = async (abandon = false) => {
+        const active = submission;
+        if (!active || sending || inFlight.current) return;
+        inFlight.current = true;
         setSending(true); setError('');
         try {
-            const order = await apiRequest<{id:string}>('/orders/submission-status',{method:'POST',headers:{'Idempotency-Key':active.key}});
-            await clearDraft(); pending.current = undefined;
-            router.replace({pathname:'/order-tracking',params:{orderId:order.id}});
-        } catch { setError('لم نتمكن من تأكيد الطلب السابق حافظي على نفس المسودة وأعيدي المحاولة'); }
-        finally {setSending(false);}
+            if (abandon) {
+                // A server-side tombstone reserves the key if no order exists.
+                // This is not a cancellation of an existing order.
+                const result = await apiRequest<{outcome:'SUBMITTED'|'ABANDONED';orderId?:string}>('/orders/submission-abandon', {method:'POST',headers:{'Idempotency-Key':active.key}});
+                if (result.outcome === 'SUBMITTED' && result.orderId) {
+                    await resolveSubmission(active.key, true);
+                            router.replace({pathname:'/order-tracking',params:{orderId:result.orderId}});
+                } else if (result.outcome === 'ABANDONED') {
+                    await resolveSubmission(active.key, false);
+                            setError('تم التأكد من عدم إرسال الطلب السابق يمكنك الآن تعديل المسودة وإعادة الإرسال');
+                } else throw new Error('استجابة غير متوقعة');
+            } else {
+                const order = await apiRequest<{id:string}>('/orders/submission-status',{method:'POST',headers:{'Idempotency-Key':active.key}});
+                if (!order.id) throw new Error('Missing order ID');
+                await resolveSubmission(active.key, true);
+                    router.replace({pathname:'/order-tracking',params:{orderId:order.id}});
+            }
+        } catch (error) {
+            setError(!abandon && error instanceof ApiError && error.status === 404
+                ? 'لم يظهر طلب محفوظ بعد يمكنك إعادة المحاولة أو إنهاء المحاولة السابقة بأمان قبل تعديل المسودة'
+                : 'لم نتمكن من تأكيد الطلب السابق حافظي على نفس المسودة وأعيدي المحاولة');
+        } finally { inFlight.current = false; setSending(false); }
     };
 
     return (
@@ -198,7 +214,10 @@ export default function OrderReviewScreen() {
                     />
                     {!hasDraft && <ThemedText>ارجع إلى خطوات الطلب لإكمال البيانات</ThemedText>}
                     {persistenceError && <ThemedText>تعذر حفظ المسودة بشكل آمن لن يتم الإرسال قبل حفظها</ThemedText>}
-                    {submission && <Pressable onPress={reconcile} disabled={sending}><ThemedText>التحقق من إرسال الطلب السابق</ThemedText></Pressable>}
+                    {submission && <>
+                        <Pressable onPress={() => void reconcile()} disabled={sending}><ThemedText>التحقق من إرسال الطلب السابق</ThemedText></Pressable>
+                        <Pressable onPress={() => void reconcile(true)} disabled={sending}><ThemedText>إنهاء المحاولة السابقة بأمان إذا لم ترسل</ThemedText></Pressable>
+                    </>}
                     {prescriptionExpected && !prescriptionAsset && <Pressable onPress={() => router.push('/prescription')}><ThemedText>إعادة اختيار صورة الوصفة</ThemedText></Pressable>}
                     {!!error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
 
