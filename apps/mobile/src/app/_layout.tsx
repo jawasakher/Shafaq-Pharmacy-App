@@ -1,8 +1,9 @@
+import { OrderDraftProvider } from '@/lib/order-draft';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, router } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as Notifications from 'expo-notifications';
 import { useEffect, useRef } from 'react';
-import { useColorScheme } from 'react-native';
+import { I18nManager, Platform, useColorScheme } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { verifyServerSession } from '@/lib/auth';
@@ -17,14 +18,15 @@ import {
     Tajawal_900Black,
 } from '@expo-google-fonts/tajawal';
 
-import { I18nManager } from 'react-native';
 import * as Updates from 'expo-updates';
 
 // Force RTL layout on first launch
 if (!I18nManager.isRTL) {
     I18nManager.allowRTL(true);
     I18nManager.forceRTL(true);
-    Updates.reloadAsync();
+    if (Platform.OS !== 'web' && Updates.isEnabled) {
+        void Updates.reloadAsync().catch(() => {});
+    }
 }
 
 SplashScreen.preventAutoHideAsync();
@@ -45,7 +47,7 @@ export default function RootLayout() {
         async function prepare() {
             try {
                 await verifyServerSession();
-                promptUpdateIfAvailable();
+                if (Platform.OS !== 'web') void promptUpdateIfAvailable();
                 await registerForPushNotificationsAsync();
             } catch {
                 // Ignore initial verification errors
@@ -91,17 +93,19 @@ export default function RootLayout() {
         >
             <AnimatedSplashOverlay />
 
-            <Stack screenOptions={{ headerShown: false }}>
-                <Stack.Screen name="index" />
-                <Stack.Screen name="auth/login" />
-                <Stack.Screen name="(tabs)" />
-                <Stack.Screen name="(pharmacist)" />
-                <Stack.Screen name="(delivery)" />
-                <Stack.Screen name="medicine-request" />
-                <Stack.Screen name="prescription" />
-                <Stack.Screen name="delivery-location" />
-                <Stack.Screen name="update" />
-            </Stack>
+            <OrderDraftProvider>
+                <Stack screenOptions={{ headerShown: false }}>
+                    <Stack.Screen name="index" />
+                    <Stack.Screen name="auth/login" />
+                    <Stack.Screen name="(tabs)" />
+                    <Stack.Screen name="(pharmacist)" />
+                    <Stack.Screen name="(delivery)" />
+                    <Stack.Screen name="medicine-request" />
+                    <Stack.Screen name="prescription" />
+                    <Stack.Screen name="delivery-location" />
+                    <Stack.Screen name="update" />
+                </Stack>
+            </OrderDraftProvider>
         </ThemeProvider>
     );
 }

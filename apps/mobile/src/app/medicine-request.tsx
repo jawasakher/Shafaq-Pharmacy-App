@@ -10,11 +10,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
+import { useOrderDraft } from '@/lib/order-draft';
 import { ThemedView } from '@/components/themed-view';
 
 export default function MedicineRequestScreen() {
     const [medicine, setMedicine] = useState('');
     const [medicines, setMedicines] = useState<string[]>([]);
+    const draft = useOrderDraft();
 
     const addMedicine = () => {
         const value = medicine.trim();
@@ -28,6 +30,9 @@ export default function MedicineRequestScreen() {
     };
 
     const handleContinue = () => {
+        if (!medicines.length) return;
+        draft.setMedicines(medicines);
+        draft.setPharmacy(undefined);
         router.push('/prescription');
     };
 

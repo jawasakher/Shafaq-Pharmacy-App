@@ -1,16 +1,20 @@
-import { rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
 import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { PRIVATE_STORAGE, type PrivateStoragePort } from '../src/prescription/storage/private-storage.port.js';
 
 describe('Prescription API (e2e)', () => {
     let app: INestApplication<App>;
@@ -30,18 +34,10 @@ describe('Prescription API (e2e)', () => {
         (++phoneSequence);
 
     beforeEach(async () => {
-        process.env.SHAFAQ_STORAGE_SIGNING_SECRET =
-            'e2e-prescription-secret';
-        process.env.SHAFAQ_PRESCRIPTION_MAX_BYTES =
-            String(1024 * 1024);
-
-        storagePath =
-            './.tmp/prescription-e2e-' +
-            Date.now() +
-            '-' +
-            Math.random().toString(16).slice(2);
-
-        process.env.SHAFAQ_PRIVATE_STORAGE_PATH = storagePath;
+        storagePath = await mkdtemp(join(tmpdir(), 'shafaq-prescription-e2e-'));
+        vi.stubEnv('SHAFAQ_STORAGE_SIGNING_SECRET', randomBytes(32).toString('hex'));
+        vi.stubEnv('SHAFAQ_PRESCRIPTION_MAX_BYTES', String(1024 * 1024));
+        vi.stubEnv('SHAFAQ_PRIVATE_STORAGE_PATH', storagePath);
 
         const moduleFixture: TestingModule =
             await Test.createTestingModule({
@@ -55,7 +51,7 @@ describe('Prescription API (e2e)', () => {
         await app.init();
 
         prisma = app.get(PrismaService);
-        otpDelivery = app.get(TestOtpDeliveryService);
+        otpDelivery = app.get<TestOtpDeliveryService>(OTP_DELIVERY);
     });
 
     afterEach(async () => {
@@ -88,11 +84,13 @@ describe('Prescription API (e2e)', () => {
             createdPharmacyIds.clear();
             createdUserIds.clear();
 
-            await app.close();
-            await rm(storagePath, {
-                recursive: true,
-                force: true,
-            });
+            try {
+                await app.close();
+                // Only remove the unique directory created by this test fixture.
+                await rm(storagePath, { recursive: true, force: true });
+            } finally {
+                vi.unstubAllEnvs();
+            }
         }
     });
 
@@ -205,10 +203,8 @@ describe('Prescription API (e2e)', () => {
         };
     }
 
-    const png = Buffer.from([
-        0x89, 0x50, 0x4e, 0x47,
-        0x0d, 0x0a, 0x1a, 0x0a,
-    ]);
+    // A real synthetic 1x1 PNG; never use a real prescription in tests.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
 
     it('uploads a private prescription and returns a signed temporary URL', async () => {
         const fixture = await createPrescriptionFixture();
@@ -245,9 +241,8 @@ describe('Prescription API (e2e)', () => {
 
         expect(prescription).not.toBeNull();
         expect(prescription?.versions).toHaveLength(1);
-        expect(prescription?.versions[0].storageKey).not.toContain(
-            'prescription.png',
-        );
+        expect(prescription?.versions[0].storageKey).toMatch(/^[0-9a-f-]+\.png$/i);
+        expect(prescription?.versions[0].storageKey).not.toContain('prescription.png');
 
         const getResponse =
             await request(app.getHttpServer())
@@ -276,9 +271,23 @@ describe('Prescription API (e2e)', () => {
             .get(signedPath)
             .expect(200);
 
-        expect(fileResponse.body).toEqual(
-            Buffer.from(png),
-        );
+        expect(fileResponse.headers['content-type']).toMatch(/^image\/png/);
+        expect(fileResponse.body).toEqual(Buffer.from(png));
+
+        // The responsible pharmacy may retrieve the private prescription.
+        const pharmacyResponse = await request(app.getHttpServer())
+            .get('/api/v1/orders/' + fixture.order.id + '/prescription')
+            .set('Authorization', 'Bearer ' + fixture.ownerToken)
+            .expect(200);
+        expect(pharmacyResponse.body.downloadUrl).toMatch(/prescriptions\/file\?token=/);
+
+        const url = new URL(getResponse.body.downloadUrl);
+        const token = url.searchParams.get('token')!;
+        const tampered = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
+        await request(app.getHttpServer()).get(url.pathname).query({ token: tampered }).expect(400);
+        const storage = app.get<PrivateStoragePort>(PRIVATE_STORAGE);
+        const expired = storage.createSignedToken(prescription!.versions[0].storageKey, Date.now() - 1000);
+        await request(app.getHttpServer()).get(url.pathname).query({ token: expired }).expect(400);
     });
 
     it('allows only the responsible pharmacy member to review and supports reupload', async () => {

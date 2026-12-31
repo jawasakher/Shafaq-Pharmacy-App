@@ -1,13 +1,51 @@
-import { router } from 'expo-router';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
+import { useOrderDraft } from '@/lib/order-draft';
+import { apiRequest } from '@/services/api-client';
+
 export default function OrderReviewScreen() {
-    const handleConfirmOrder = () => {
-        router.push('/order-confirmation');
+    const { pharmacyId, latitude, longitude } = useLocalSearchParams<{
+        pharmacyId?: string;
+        latitude?: string;
+        longitude?: string;
+    }>();
+    const { medicines, pharmacy } = useOrderDraft();
+    const [address, setAddress] = useState('');
+    const [error, setError] = useState('');
+    const [sending, setSending] = useState(false);
+    const inFlight = useRef(false);
+    const hasDraft = Boolean(pharmacy && pharmacy.id === pharmacyId && medicines.length && latitude && longitude);
+
+    const handleConfirmOrder = async () => {
+        if (inFlight.current || !hasDraft || !address.trim()) return;
+        inFlight.current = true;
+        setSending(true);
+        setError('');
+
+        try {
+            const order = await apiRequest<{ id: string }>('/orders', {
+                method: 'POST',
+                body: JSON.stringify({
+                    pharmacyId,
+                    deliveryAddress: address.trim(),
+                    deliveryLatitude: latitude,
+                    deliveryLongitude: longitude,
+                    items: medicines.map((medicineName) => ({ medicineName, quantity: 1 })),
+                }),
+            });
+            if (!order.id) throw new Error('Missing order ID');
+            router.replace({ pathname: '/order-confirmation', params: { orderId: order.id } });
+        } catch {
+            inFlight.current = false;
+            setSending(false);
+            setError('تعذر تأكيد إرسال الطلب. تحقّق من الاتصال وتسجيل الدخول وتوفر الصيدلية.');
+        }
     };
 
     return (
@@ -57,15 +95,15 @@ export default function OrderReviewScreen() {
 
                             <View style={styles.pharmacyInfo}>
                                 <ThemedText style={styles.pharmacyName}>
-                                    صيدلية الشفاء
+                                    {pharmacy?.name ?? "لم تُحدد الصيدلية"}
                                 </ThemedText>
 
                                 <ThemedText style={styles.pharmacyMeta}>
-                                    مفتوحة الآن • 0.8 كم
+                                    {pharmacy?.address}
                                 </ThemedText>
 
                                 <ThemedText style={styles.pharmacyTime}>
-                                    التوصيل المتوقع: 20 - 30 دقيقة
+                                    يُحدد وقت التوصيل بعد مراجعة الطلب
                                 </ThemedText>
                             </View>
                         </View>
@@ -77,55 +115,14 @@ export default function OrderReviewScreen() {
                         </ThemedText>
 
                         <View style={styles.card}>
-                            <View style={styles.medicineRow}>
-                                <View style={styles.quantity}>
-                                    <ThemedText style={styles.quantityText}>
-                                        × 2
-                                    </ThemedText>
+                            {medicines.map((name, index) => (
+                                <View key={index} style={styles.medicineRow}>
+                                    <View style={styles.quantity}>
+                                        <ThemedText style={styles.quantityText}>× 1</ThemedText>
+                                    </View>
+                                    <ThemedText style={styles.medicineName}>{name}</ThemedText>
                                 </View>
-
-                                <ThemedText style={styles.medicineName}>
-                                    باراسيتامول
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.divider} />
-
-                            <View style={styles.medicineRow}>
-                                <View style={styles.quantity}>
-                                    <ThemedText style={styles.quantityText}>
-                                        × 1
-                                    </ThemedText>
-                                </View>
-
-                                <ThemedText style={styles.medicineName}>
-                                    فيتامين C
-                                </ThemedText>
-                            </View>
-                        </View>
-                    </View>
-
-                    <View style={styles.section}>
-                        <ThemedText style={styles.sectionTitle}>
-                            الوصفة الطبية
-                        </ThemedText>
-
-                        <View style={styles.statusCard}>
-                            <View style={styles.checkCircle}>
-                                <ThemedText style={styles.check}>
-                                    ✓
-                                </ThemedText>
-                            </View>
-
-                            <View style={styles.statusInfo}>
-                                <ThemedText style={styles.statusTitle}>
-                                    تم إرفاق الوصفة
-                                </ThemedText>
-
-                                <ThemedText style={styles.statusText}>
-                                    سيتم إرسالها إلى الصيدلية مع الطلب
-                                </ThemedText>
-                            </View>
+                            ))}
                         </View>
                     </View>
 
@@ -153,6 +150,17 @@ export default function OrderReviewScreen() {
                         </View>
                     </View>
 
+                    <TextInput
+                        accessibilityLabel="عنوان التوصيل"
+                        placeholder="عنوان التوصيل بالتفصيل"
+                        value={address}
+                        onChangeText={setAddress}
+                        editable={!sending}
+                        style={styles.addressInput}
+                    />
+                    {!hasDraft && <ThemedText>ارجع إلى خطوات الطلب لإكمال البيانات.</ThemedText>}
+                    {!!error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
+
                     <View style={styles.notice}>
                         <ThemedText style={styles.noticeTitle}>
                             ملاحظة مهمة
@@ -166,13 +174,14 @@ export default function OrderReviewScreen() {
 
                     <Pressable
                         onPress={handleConfirmOrder}
+                        disabled={sending || !hasDraft || !address.trim()}
                         style={({ pressed }) => [
                             styles.button,
-                            pressed && styles.pressed,
+                            (pressed || sending || !hasDraft || !address.trim()) && styles.pressed,
                         ]}
                     >
                         <ThemedText style={styles.buttonText}>
-                            تأكيد وإرسال الطلب
+                            {sending ? 'جارٍ إرسال الطلب…' : 'تأكيد وإرسال الطلب'}
                         </ThemedText>
 
                         <ThemedText style={styles.arrow}>
@@ -186,6 +195,13 @@ export default function OrderReviewScreen() {
 }
 
 const styles = StyleSheet.create({
+    addressInput: {
+        backgroundColor: '#FFFFFF',
+        color: '#152C42',
+        borderRadius: 12,
+        padding: 14,
+        textAlign: 'right',
+    },
     container: {
         flex: 1,
         backgroundColor: '#F1FBFD',

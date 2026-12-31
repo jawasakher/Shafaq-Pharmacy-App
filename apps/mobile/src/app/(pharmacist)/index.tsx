@@ -1,114 +1,143 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
 
 import { ShafaqCard } from '@/components/ui/shafaq-card';
 import { PrimaryButton } from '@/components/ui/primary-button';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { apiRequest } from '@/services/api-client';
+
+type Item = { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null };
+type Assignment = { id: string; orderId: string; status: 'OFFERED' | 'ACTIVE'; order: { id: string; status: string; items: Item[] } };
+type QueueResponse = { success: boolean; data: { items: Assignment[] } };
+type QuoteEntry = { available: boolean; price: string };
+
+function normalizePrice(value: string) {
+  return value.trim().replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/٫/g, '.');
+}
 
 export default function PharmacistDashboardScreen() {
-  const [isOpen, setIsOpen] = useState(true);
-  const [activeTab, setActiveTab] = useState<'pending' | 'preparing' | 'completed'>('pending');
+  const [offers, setOffers] = useState<Assignment[]>([]);
+  const [reviewing, setReviewing] = useState<Assignment[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, QuoteEntry>>({});
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const inFlight = useRef(false);
+
+  const loadQueue = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [incoming, accepted] = await Promise.all([
+        apiRequest<QueueResponse>('/pharmacy/assignments/offers'),
+        apiRequest<QueueResponse>('/pharmacy/assignments/reviewing'),
+      ]);
+      if (!incoming.success || !accepted.success) throw new Error('Queue unavailable');
+      setOffers(incoming.data.items);
+      setReviewing(accepted.data.items);
+    } catch {
+      setOffers([]);
+      setReviewing([]);
+      setError('تعذّر تحميل الطلبات، تحقّق من الاتصال والجلسة ثم حاول مجدداً');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(useCallback(() => { void loadQueue(); }, [loadQueue]));
+
+  const runAction = async (action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try { await action(); }
+    catch { setError('تعذّر تنفيذ العملية، حدّث الطلبات وتحقّق من حالتها قبل إعادة المحاولة'); }
+    finally { inFlight.current = false; setBusy(false); }
+  };
+
+  const accept = (offer: Assignment) => runAction(async () => {
+    await apiRequest(`/pharmacy/assignments/${offer.id}/accept`, { method: 'POST' });
+    setNotice('تم قبول الطلب، أصبح جاهزاً للمراجعة والتسعير');
+    await loadQueue();
+  });
+
+  const entry = (item: Item): QuoteEntry => drafts[item.id] ?? {
+    available: item.status !== 'UNAVAILABLE', price: item.unitPrice ?? '',
+  };
+  const changeEntry = (item: Item, changes: Partial<QuoteEntry>) =>
+    setDrafts(prev => ({ ...prev, [item.id]: { ...(prev[item.id] ?? {
+      available: item.status !== 'UNAVAILABLE', price: item.unitPrice ?? '',
+    }), ...changes } }));
+
+  const quote = (assignment: Assignment) => {
+    const items = assignment.order.items.map(item => {
+      const current = entry(item);
+      const price = normalizePrice(current.price);
+      return { orderItemId: item.id, available: current.available,
+        ...(current.available ? { unitPrice: price.length > 0 ? Number(price) : NaN } : {}) };
+    });
+    if (items.some(item => item.available && (!Number.isFinite(item.unitPrice) || item.unitPrice! < 0))) {
+      setError('أدخل سعراً صالحاً لكل دواء متوفر');
+      return;
+    }
+    return runAction(async () => {
+      const result = await apiRequest<{ status: string; totalAmount?: string | null }>(`/orders/${assignment.orderId}/quote`, {
+        method: 'POST', body: JSON.stringify({ items }),
+      });
+      if (result.status === 'CUSTOMER_CONFIRMATION_PENDING') {
+        setNotice(`تم إرسال عرض السعر بانتظار موافقة العميل${result.totalAmount != null ? ` • ${result.totalAmount} ل.س` : ''}`);
+        setDrafts(prev => { const next = { ...prev }; assignment.order.items.forEach(item => { delete next[item.id]; }); return next; });
+      } else {
+        setNotice('تم حفظ التوفر والأسعار، لكن الطلب لم يكتمل تسعيره بعد');
+      }
+      await loadQueue();
+    });
+  };
 
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea}>
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {/* Header & Status Toggle */}
+        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={loadQueue} />}>
           <View style={styles.header}>
-            <View>
-              <ThemedText style={styles.title}>لوحة تحكم الصيدلية</ThemedText>
-              <ThemedText style={styles.subtitle}>إدارة الوصفات والطلبات وفق SRS v1.2</ThemedText>
-            </View>
-
-            <Pressable
-              onPress={() => setIsOpen(!isOpen)}
-              style={[styles.statusBadge, isOpen ? styles.openBadge : styles.closedBadge]}
-            >
-              <View style={[styles.statusDot, isOpen ? styles.openDot : styles.closedDot]} />
-              <ThemedText style={[styles.statusText, isOpen ? styles.openText : styles.closedText]}>
-                {isOpen ? 'الصيدلية مفتوحة' : 'الصيدلية مغلقة'}
-              </ThemedText>
-            </Pressable>
+            <ThemedText style={styles.title}>لوحة تحكم الصيدلية</ThemedText>
+            <ThemedText style={styles.subtitle}>استقبال الطلبات ومراجعتها وتسعيرها</ThemedText>
           </View>
-
-          {/* Metrics Overview */}
+          <PrimaryButton title={loading ? 'جاري تحميل الطلبات' : 'تحديث الطلبات'} onPress={loadQueue} disabled={loading || busy} />
+          {!!error && <ThemedText style={styles.error}>{error}</ThemedText>}
+          {!!notice && <ThemedText style={styles.notice}>{notice}</ThemedText>}
           <View style={styles.metricsGrid}>
-            <ShafaqCard variant="tinted" style={styles.metricCard}>
-              <ThemedText style={styles.metricNumber}>12</ThemedText>
-              <ThemedText style={styles.metricLabel}>طلبات جديدة</ThemedText>
-            </ShafaqCard>
-            <ShafaqCard variant="tinted" style={styles.metricCard}>
-              <ThemedText style={styles.metricNumber}>5</ThemedText>
-              <ThemedText style={styles.metricLabel}>قيد التجهيز</ThemedText>
-            </ShafaqCard>
-            <ShafaqCard variant="tinted" style={styles.metricCard}>
-              <ThemedText style={styles.metricNumber}>34</ThemedText>
-              <ThemedText style={styles.metricLabel}>تم تسليمها اليوم</ThemedText>
-            </ShafaqCard>
+            <ShafaqCard variant="tinted" style={styles.metricCard}><ThemedText style={styles.metricNumber}>{offers.length}</ThemedText><ThemedText style={styles.subtitle}>طلبات واردة</ThemedText></ShafaqCard>
+            <ShafaqCard variant="tinted" style={styles.metricCard}><ThemedText style={styles.metricNumber}>{reviewing.length}</ThemedText><ThemedText style={styles.subtitle}>بانتظار التسعير</ThemedText></ShafaqCard>
           </View>
-
-          {/* Filter Tabs */}
-          <View style={styles.tabsRow}>
-            <Pressable
-              onPress={() => setActiveTab('pending')}
-              style={[styles.tabButton, activeTab === 'pending' && styles.activeTab]}
-            >
-              <ThemedText style={[styles.tabText, activeTab === 'pending' && styles.activeTabText]}>
-                المراجعة والطلبات الواردة
-              </ThemedText>
-            </Pressable>
-            <Pressable
-              onPress={() => setActiveTab('preparing')}
-              style={[styles.tabButton, activeTab === 'preparing' && styles.activeTab]}
-            >
-              <ThemedText style={[styles.tabText, activeTab === 'preparing' && styles.activeTabText]}>
-                قيد التجهيز والصرف
-              </ThemedText>
-            </Pressable>
-          </View>
-
-          {/* Orders Queue / Sample Orders */}
-          <View style={styles.queueContainer}>
-            <ShafaqCard variant="elevated" style={styles.orderCard}>
-              <View style={styles.orderHeader}>
-                <View style={styles.badgePending}>
-                  <ThemedText style={styles.badgeText}>بانتظار التسعير</ThemedText>
-                </View>
-                <ThemedText style={styles.orderId}>طلب #SH-8492</ThemedText>
-              </View>
-
-              <View style={styles.orderDetails}>
-                <ThemedText style={styles.customerName}>العميل: أحمد محمد</ThemedText>
-                <ThemedText style={styles.medicineList}>• أوميبرازول 20 ملغ (عبوة واحدة){'\n'}• باراسيتامول 500 ملغ (عبوتان)</ThemedText>
-                <ThemedText style={styles.timestamp}>منذ 8 دقائق • تم إرفاق روشتة طبية</ThemedText>
-              </View>
-
-              <View style={styles.actionRow}>
-                <PrimaryButton title="تقديم عرض السعر" onPress={() => {}} />
-              </View>
-            </ShafaqCard>
-
-            <ShafaqCard variant="elevated" style={styles.orderCard}>
-              <View style={styles.orderHeader}>
-                <View style={styles.badgeReview}>
-                  <ThemedText style={styles.badgeText}>مراجعة روشتة</ThemedText>
-                </View>
-                <ThemedText style={styles.orderId}>طلب #SH-8490</ThemedText>
-              </View>
-
-              <View style={styles.orderDetails}>
-                <ThemedText style={styles.customerName}>العميل: سارة أحمد</ThemedText>
-                <ThemedText style={styles.medicineList}>• مضاد حيوي أوجمنتين 1g{'\n'}• فيتامين سي فوار</ThemedText>
-                <ThemedText style={styles.timestamp}>منذ 15 دقيقة • بانتظار الاعتماد الصيدلي</ThemedText>
-              </View>
-
-              <View style={styles.actionRow}>
-                <PrimaryButton title="مراجعة واعتماد" onPress={() => {}} />
-              </View>
-            </ShafaqCard>
-          </View>
+          <ThemedText style={styles.heading}>الطلبات الواردة</ThemedText>
+          {!loading && !error && offers.length === 0 && <ThemedText style={styles.subtitle}>لا توجد طلبات واردة حالياً</ThemedText>}
+          {offers.map(offer => <ShafaqCard key={offer.id} variant="elevated" style={styles.orderCard}>
+            <ThemedText style={styles.orderId}>طلب #{offer.orderId.slice(0, 8)}</ThemedText>
+            {offer.order.items.map(item => <ThemedText key={item.id} style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>)}
+            <PrimaryButton title="قبول الطلب" onPress={() => { void accept(offer); }} disabled={busy || loading} />
+          </ShafaqCard>)}
+          <ThemedText style={styles.heading}>المراجعة والتسعير</ThemedText>
+          {!loading && !error && reviewing.length === 0 && <ThemedText style={styles.subtitle}>لا توجد طلبات بانتظار التسعير</ThemedText>}
+          {reviewing.map(assignment => <ShafaqCard key={assignment.id} variant="elevated" style={styles.orderCard}>
+            <ThemedText style={styles.orderId}>طلب #{assignment.orderId.slice(0, 8)}</ThemedText>
+            {assignment.order.items.map(item => <View key={item.id} style={styles.quoteItem}>
+              <ThemedText style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: entry(item).available, disabled: busy }} disabled={busy}
+                onPress={() => changeEntry(item, { available: !entry(item).available })} style={styles.toggle}>
+                <ThemedText style={styles.item}>{entry(item).available ? '☑ متوفر' : '☐ غير متوفر'}</ThemedText>
+              </Pressable>
+              {entry(item).available && <TextInput accessibilityLabel={`سعر الوحدة ${item.medicineName}`} placeholder="سعر الوحدة بالليرة السورية" keyboardType="decimal-pad"
+                textAlign="right" value={entry(item).price} onChangeText={price => changeEntry(item, { price })} editable={!busy} style={styles.input} />}
+            </View>)}
+            <PrimaryButton title="تقديم عرض السعر" onPress={() => { void quote(assignment); }} disabled={busy || loading} />
+          </ShafaqCard>)}
         </ScrollView>
       </SafeAreaView>
     </ThemedView>
@@ -116,183 +145,21 @@ export default function PharmacistDashboardScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F4FCFE',
-  },
-  safeArea: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: 24,
-    paddingBottom: 40,
-  },
-  header: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 24,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#16485C',
-    textAlign: 'right',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 13,
-    color: '#688795',
-    textAlign: 'right',
-  },
-  statusBadge: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  openBadge: {
-    backgroundColor: '#E1F8EC',
-    borderColor: '#10b981',
-  },
-  closedBadge: {
-    backgroundColor: '#FEE2E2',
-    borderColor: '#EF4444',
-  },
-  statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    marginLeft: 6,
-  },
-  openDot: {
-    backgroundColor: '#10b981',
-  },
-  closedDot: {
-    backgroundColor: '#EF4444',
-  },
-  statusText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  openText: {
-    color: '#047857',
-  },
-  closedText: {
-    color: '#B91C1C',
-  },
-  metricsGrid: {
-    flexDirection: 'row-reverse',
-    gap: 12,
-    marginBottom: 24,
-  },
-  metricCard: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 16,
-    paddingHorizontal: 8,
-    borderColor: '#BDE8EF',
-  },
-  metricNumber: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#087EA4',
-    marginBottom: 4,
-  },
-  metricLabel: {
-    fontSize: 12,
-    color: '#688795',
-    textAlign: 'center',
-  },
-  tabsRow: {
-    flexDirection: 'row-reverse',
-    backgroundColor: '#E0F2FE',
-    borderRadius: 14,
-    padding: 4,
-    marginBottom: 20,
-  },
-  tabButton: {
-    flex: 1,
-    paddingVertical: 10,
-    alignItems: 'center',
-    borderRadius: 10,
-  },
-  activeTab: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#19A9CC',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  tabText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#688795',
-  },
-  activeTabText: {
-    color: '#16485C',
-  },
-  queueContainer: {
-    gap: 16,
-  },
-  orderCard: {
-    borderColor: '#D9EEF4',
-  },
-  orderHeader: {
-    flexDirection: 'row-reverse',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  badgePending: {
-    backgroundColor: '#FEF9C3',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  badgeReview: {
-    backgroundColor: '#DDF7FC',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  badgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#087EA4',
-  },
-  orderId: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#16485C',
-  },
-  orderDetails: {
-    marginBottom: 16,
-    alignItems: 'flex-end',
-  },
-  customerName: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#16485C',
-    marginBottom: 6,
-    textAlign: 'right',
-  },
-  medicineList: {
-    fontSize: 13,
-    color: '#688795',
-    lineHeight: 20,
-    textAlign: 'right',
-    marginBottom: 6,
-  },
-  timestamp: {
-    fontSize: 11,
-    color: '#94a3b8',
-    textAlign: 'right',
-  },
-  actionRow: {
-    width: '100%',
-  },
+  container: { flex: 1, backgroundColor: '#F4FCFE' }, safeArea: { flex: 1 },
+  scrollContent: { padding: 24, paddingBottom: 40, gap: 14 },
+  header: { alignItems: 'flex-end', marginBottom: 6 },
+  title: { fontSize: 22, fontWeight: '900', color: '#16485C', textAlign: 'right' },
+  subtitle: { fontSize: 13, color: '#688795', textAlign: 'right' },
+  heading: { fontSize: 17, fontWeight: '700', color: '#16485C', textAlign: 'right', marginTop: 6 },
+  metricsGrid: { flexDirection: 'row-reverse', gap: 12 },
+  metricCard: { flex: 1, alignItems: 'center', padding: 14, borderColor: '#BDE8EF' },
+  metricNumber: { fontSize: 22, fontWeight: '900', color: '#087EA4' },
+  orderCard: { borderColor: '#D9EEF4', gap: 12 },
+  orderId: { fontSize: 16, fontWeight: '700', color: '#16485C', textAlign: 'right' },
+  item: { fontSize: 14, color: '#16485C', textAlign: 'right' },
+  quoteItem: { gap: 8, borderBottomWidth: 1, borderColor: '#D9EEF4', paddingBottom: 10 },
+  toggle: { alignSelf: 'flex-end', paddingVertical: 8 },
+  input: { borderWidth: 1, borderColor: '#BDE8EF', borderRadius: 8, padding: 12, color: '#16485C', backgroundColor: '#fff' },
+  notice: { color: '#047857', textAlign: 'right', paddingVertical: 8 },
+  error: { color: '#B91C1C', textAlign: 'right', paddingVertical: 8 },
 });

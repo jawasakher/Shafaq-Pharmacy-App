@@ -36,7 +36,7 @@ export class OrderStateService {
                 orderId: input.orderId,
                 previousState: input.from,
                 newState: input.to,
-                actorUserId: input.actorUserId,
+                actorId: input.actorUserId,
                 reason: input.reason,
                 requestId: input.requestId,
                 metadata: input.metadata,

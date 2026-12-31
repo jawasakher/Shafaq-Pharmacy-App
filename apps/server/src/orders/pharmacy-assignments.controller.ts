@@ -46,6 +46,19 @@ export class PharmacyAssignmentsController {
         };
     }
 
+    @Get('reviewing')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('OWNER', 'PHARMACIST')
+    async listReviewing(@Req() request: AuthenticatedRequest) {
+        return {
+            success: true,
+            data: {
+                items: await this.ordersService.listPharmacyReviewingAssignments(request.user.id),
+            },
+        };
+    }
+
     @Post(':assignmentId/accept')
     @HttpCode(HttpStatus.OK)
     @UseGuards(InternalIdentityGuard, RolesGuard)

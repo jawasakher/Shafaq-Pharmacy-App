@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type {
     PrivateStoragePort,
@@ -32,7 +32,11 @@ export class PrivateDiskStorageService implements PrivateStoragePort {
         bytes: Buffer;
         extension: string;
     }): Promise<StoredPrivateFile> {
-        const extension = extname(input.extension).toLowerCase();
+        // The port receives an extension (e.g. '.png'), not a filename.
+        const extension = input.extension.toLowerCase();
+        if (!['.jpg', '.png', '.webp'].includes(extension)) {
+            throw new BadRequestException('Invalid private storage file extension');
+        }
         const storageKey = randomUUID() + extension;
         const absolutePath = this.resolveSafe(storageKey);
 

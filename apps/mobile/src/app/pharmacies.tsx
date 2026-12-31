@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
     Pressable,
@@ -10,43 +11,24 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
-type Pharmacy = {
-    id: string;
-    name: string;
-    distance: string;
-    deliveryTime: string;
-    rating: string;
-    isOpen: boolean;
-};
-
-const pharmacies: Pharmacy[] = [
-    {
-        id: '1',
-        name: 'صيدلية الشفاء',
-        distance: 'قيد التحديد',
-        deliveryTime: '20 - 30 دقيقة',
-        rating: '4.8',
-        isOpen: true,
-    },
-    {
-        id: '2',
-        name: 'صيدلية النور',
-        distance: 'قيد التحديد',
-        deliveryTime: '25 - 35 دقيقة',
-        rating: '4.7',
-        isOpen: true,
-    },
-    {
-        id: '3',
-        name: 'صيدلية الحياة',
-        distance: 'قيد التحديد',
-        deliveryTime: '30 - 40 دقيقة',
-        rating: '4.6',
-        isOpen: false,
-    },
-];
+import { useOrderDraft, type OrderPharmacy } from '@/lib/order-draft';
+import { apiRequest } from '@/services/api-client';
 
 export default function PharmaciesScreen() {
+    const [pharmacies, setPharmacies] = useState<OrderPharmacy[]>();
+    const [error, setError] = useState(false);
+    const [reload, setReload] = useState(0);
+    const { setPharmacy } = useOrderDraft();
+
+    useEffect(() => {
+        let active = true;
+        apiRequest<OrderPharmacy[]>('/pharmacies').then(
+            (data) => { if (active) setPharmacies(data); },
+            () => { if (active) setError(true); },
+        );
+        return () => { active = false; };
+    }, [reload]);
+
     const params = useLocalSearchParams<{
         latitude?: string;
         longitude?: string;
@@ -58,11 +40,12 @@ export default function PharmaciesScreen() {
     const hasLocation =
         Boolean(latitude) && Boolean(longitude);
 
-    const handleSelectPharmacy = (pharmacy: Pharmacy) => {
-        if (!pharmacy.isOpen) {
+    const handleSelectPharmacy = (pharmacy: OrderPharmacy) => {
+        if (pharmacy.operationalStatus !== 'OPEN') {
             return;
         }
 
+        setPharmacy(pharmacy);
         router.push({
             pathname: '/pharmacy-details',
             params: {
@@ -120,17 +103,29 @@ export default function PharmaciesScreen() {
                         </ThemedText>
 
                         <ThemedText style={styles.count}>
-                            {pharmacies.length} صيدليات
+                            {pharmacies?.length ?? 0} صيدليات
                         </ThemedText>
                     </View>
 
                     <View style={styles.list}>
-                        {pharmacies.map((pharmacy) => (
+                        {error ? (
+                            <Pressable onPress={() => {
+                                setError(false);
+                                setReload((attempt) => attempt + 1);
+                            }}>
+                                <ThemedText>تعذر تحميل الصيدليات. اضغط لإعادة المحاولة.</ThemedText>
+                            </Pressable>
+                        ) : !pharmacies ? (
+                            <ThemedText>جارٍ تحميل الصيدليات…</ThemedText>
+                        ) : pharmacies.length === 0 ? (
+                            <ThemedText>لا توجد صيدليات متاحة حالياً.</ThemedText>
+                        ) : null}
+                        {pharmacies?.map((pharmacy) => (
                             <View
                                 key={pharmacy.id}
                                 style={[
                                     styles.pharmacyCard,
-                                    !pharmacy.isOpen &&
+                                    pharmacy.operationalStatus !== 'OPEN' &&
                                     styles.closedCard,
                                 ]}
                             >
@@ -148,7 +143,7 @@ export default function PharmaciesScreen() {
 
                                         <View style={styles.ratingRow}>
                                             <ThemedText style={styles.rating}>
-                                                {pharmacy.rating}
+                                                —
                                             </ThemedText>
 
                                             <ThemedText style={styles.star}>
@@ -160,14 +155,14 @@ export default function PharmaciesScreen() {
                                     <View
                                         style={[
                                             styles.statusBadge,
-                                            !pharmacy.isOpen &&
+                                            pharmacy.operationalStatus !== 'OPEN' &&
                                             styles.closedBadge,
                                         ]}
                                     >
                                         <View
                                             style={[
                                                 styles.statusDot,
-                                                !pharmacy.isOpen &&
+                                                pharmacy.operationalStatus !== 'OPEN' &&
                                                 styles.closedDot,
                                             ]}
                                         />
@@ -175,11 +170,11 @@ export default function PharmaciesScreen() {
                                         <ThemedText
                                             style={[
                                                 styles.statusText,
-                                                !pharmacy.isOpen &&
+                                                pharmacy.operationalStatus !== 'OPEN' &&
                                                 styles.closedText,
                                             ]}
                                         >
-                                            {pharmacy.isOpen
+                                            {pharmacy.operationalStatus === 'OPEN'
                                                 ? 'مفتوحة'
                                                 : 'مغلقة'}
                                         </ThemedText>
@@ -195,7 +190,7 @@ export default function PharmaciesScreen() {
                                         </ThemedText>
 
                                         <ThemedText style={styles.detailText}>
-                                            {pharmacy.distance}
+                                            {pharmacy.address}
                                         </ThemedText>
                                     </View>
 
@@ -205,19 +200,19 @@ export default function PharmaciesScreen() {
                                         </ThemedText>
 
                                         <ThemedText style={styles.detailText}>
-                                            {pharmacy.deliveryTime}
+                                            يُحدد بعد المراجعة
                                         </ThemedText>
                                     </View>
                                 </View>
 
                                 <Pressable
-                                    disabled={!pharmacy.isOpen}
+                                    disabled={pharmacy.operationalStatus !== 'OPEN'}
                                     onPress={() =>
                                         handleSelectPharmacy(pharmacy)
                                     }
                                     style={({ pressed }) => [
                                         styles.selectButton,
-                                        !pharmacy.isOpen &&
+                                        pharmacy.operationalStatus !== 'OPEN' &&
                                         styles.disabledButton,
                                         pressed && styles.pressed,
                                     ]}
@@ -225,16 +220,16 @@ export default function PharmaciesScreen() {
                                     <ThemedText
                                         style={[
                                             styles.selectButtonText,
-                                            !pharmacy.isOpen &&
+                                            pharmacy.operationalStatus !== 'OPEN' &&
                                             styles.disabledButtonText,
                                         ]}
                                     >
-                                        {pharmacy.isOpen
+                                        {pharmacy.operationalStatus === 'OPEN'
                                             ? 'اختيار الصيدلية'
                                             : 'غير متاحة حاليًا'}
                                     </ThemedText>
 
-                                    {pharmacy.isOpen && (
+                                    {pharmacy.operationalStatus === 'OPEN' && (
                                         <ThemedText style={styles.arrow}>
                                             ←
                                         </ThemedText>
