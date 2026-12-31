@@ -53,7 +53,7 @@ export default function OrderTrackingScreen() {
         </Pressable>
         {loading && <ThemedText style={styles.body}>جاري تحميل حالة الطلب</ThemedText>}
         {!!error && <><ThemedText style={styles.error}>{error}</ThemedText><Pressable style={styles.secondary} onPress={load}><ThemedText style={styles.secondaryText}>إعادة التحميل</ThemedText></Pressable></>}
-        {order?.id === orderId && <View style={styles.card}>
+        {order && order.id === orderId && <View style={styles.card}>
           <ThemedText style={styles.heading}>{orderStatusLabel(order.status)}</ThemedText>
           <ThemedText style={styles.body}>رقم الطلب {order.id}</ThemedText>
           <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
@@ -73,8 +73,8 @@ export default function OrderTrackingScreen() {
           <ThemedText style={styles.body}>تم إرسال الطلب</ThemedText>
           {order.stateHistory?.map((row, i) => <ThemedText key={`${row.timestamp}-${i}`} style={styles.body}>{orderStatusLabel(row.newState)}</ThemedText>)}
         </View>}
-        {order?.id === orderId && (order.requiresPrescription || order.prescription) && <CustomerPrescriptionCard orderId={order.id} required={order.requiresPrescription}/>}
-        {order?.id === orderId && ['READY_FOR_PICKUP','IN_DELIVERY','DELIVERED','COMPLETED'].includes(order.status) && <CustomerDeliveryCard orderId={order.id}/>}
+        {order && order.id === orderId && (order.requiresPrescription || order.prescription) && <CustomerPrescriptionCard orderId={order.id} required={order.requiresPrescription}/>}
+        {order && order.id === orderId && ['READY_FOR_PICKUP','IN_DELIVERY','DELIVERED','COMPLETED'].includes(order.status) && <CustomerDeliveryCard orderId={order.id}/>}
       </ScrollView>
     </SafeAreaView>
   </ThemedView>;

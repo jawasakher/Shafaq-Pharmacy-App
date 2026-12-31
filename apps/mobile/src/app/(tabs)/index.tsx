@@ -7,8 +7,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { BrandLogo } from '@/components/ui/brand-logo';
+import { useOrderDraft } from '@/lib/order-draft';
 
 export default function HomeScreen() {
+  const draft = useOrderDraft();
   const [savedAddress, setSavedAddress] = useState<SavedAddress | null>(null);
 
   const loadSavedAddress = useCallback(async () => {
@@ -74,7 +76,11 @@ export default function HomeScreen() {
 
               {/* Order Medicine */}
               <Pressable
-                  onPress={() => router.push('/medicine-request')}
+                  onPress={() => {
+                    if (draft.isRestoring) return;
+                    if (draft.medicines.length && draft.pharmacy && draft.location) router.push({pathname:'/order-review', params:{pharmacyId:draft.pharmacy.id}});
+                    else router.push('/medicine-request');
+                  }}
                   style={({ pressed }) => [
                     styles.primaryButton,
                     pressed && styles.buttonPressed,

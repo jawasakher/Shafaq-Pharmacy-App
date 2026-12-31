@@ -15,8 +15,8 @@ import { ThemedView } from '@/components/themed-view';
 
 export default function MedicineRequestScreen() {
     const [medicine, setMedicine] = useState('');
-    const [medicines, setMedicines] = useState<string[]>([]);
     const draft = useOrderDraft();
+    const { medicines, setMedicines } = draft;
 
     const addMedicine = () => {
         const value = medicine.trim();
@@ -31,8 +31,7 @@ export default function MedicineRequestScreen() {
 
     const handleContinue = () => {
         if (!medicines.length) return;
-        draft.setMedicines(medicines);
-        draft.setPharmacy(undefined);
+        if (draft.isRestoring) return;
         router.push('/prescription');
     };
 

@@ -19,7 +19,7 @@ export async function readAccountRecord<T>(area: 'address' | 'draft' | 'privacy'
 }
 export async function writeAccountRecord<T>(area: 'address' | 'draft' | 'privacy', value: T | null, expectedId?: string) {
   const user = await getCurrentUser();
-  if (!user || (expectedId && user.id !== expectedId)) return;
+  if (!user || (expectedId && user.id !== expectedId)) throw new Error('انتهت صلاحية الجلسة');
   const key = keyFor(user.id, area);
   if (value === null) {
     if (Platform.OS === 'web') webRecords.delete(key);

@@ -109,7 +109,7 @@ export default function RootLayout() {
             <AnimatedSplashOverlay />
 
             {sessionOffline && <View style={{backgroundColor:'#FFF2CF',padding:12}}><Pressable onPress={refreshSession}><Text style={{textAlign:'center'}}>تعذر التحقق من الجلسة تحقق من الاتصال واضغط لإعادة المحاولة</Text></Pressable></View>}
-            <OrderDraftProvider>
+            <OrderDraftProvider key={sessionUser?.id ?? 'signed-out'} userId={sessionUser?.role === 'CUSTOMER' ? sessionUser.id : undefined}>
                 <Stack screenOptions={{ headerShown: false }}>
                     <Stack.Screen name="index" />
                     <Stack.Screen name="auth/login" />

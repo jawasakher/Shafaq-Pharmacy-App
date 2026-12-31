@@ -12,12 +12,13 @@ import { useOrderDraft } from '@/lib/order-draft';
 import { apiRequest } from '@/services/api-client';
 
 export default function OrderReviewScreen() {
-    const { pharmacyId, latitude, longitude } = useLocalSearchParams<{
+    const { pharmacyId } = useLocalSearchParams<{
         pharmacyId?: string;
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy, isRestoring, prescriptionExpected } = useOrderDraft();
+    const { medicines, pharmacy, prescriptionAsset, setPrescriptionAsset, submission, setSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, setMedicines, setPharmacy, isRestoring, prescriptionExpected, location, clearDraft, persistenceError } = useOrderDraft();
+    const latitude = location?.latitude; const longitude = location?.longitude;
     const pending = useRef(submission);
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
@@ -64,17 +65,25 @@ export default function OrderReviewScreen() {
             if (!order.id) throw new Error('Missing order ID');
             if (prescriptionAsset) await uploadPrescriptionForOrder(order.id, prescriptionAsset);
             pending.current = undefined;
-            await setSubmission(undefined);
-            setPrescriptionAsset(undefined);
-            setMedicines([]);
-            setPharmacy(undefined);
-            setAddress('');
+            await clearDraft();
             router.replace({ pathname: '/order-confirmation', params: { orderId: order.id } });
         } catch {
             inFlight.current = false;
             setSending(false);
             setError('تعذر إكمال الطلب. أعيدي المحاولة بنفس التفاصيل حتى لا يتكرر الطلب');
         }
+    };
+
+    const reconcile = async () => {
+        const active = pending.current ?? submission;
+        if (!active || sending) return;
+        setSending(true); setError('');
+        try {
+            const order = await apiRequest<{id:string}>('/orders/submission-status',{method:'POST',headers:{'Idempotency-Key':active.key}});
+            await clearDraft(); pending.current = undefined;
+            router.replace({pathname:'/order-tracking',params:{orderId:order.id}});
+        } catch { setError('لم نتمكن من تأكيد الطلب السابق حافظي على نفس المسودة وأعيدي المحاولة'); }
+        finally {setSending(false);}
     };
 
     return (
@@ -187,7 +196,10 @@ export default function OrderReviewScreen() {
                         editable={!sending}
                         style={styles.addressInput}
                     />
-                    {!hasDraft && <ThemedText>ارجع إلى خطوات الطلب لإكمال البيانات.</ThemedText>}
+                    {!hasDraft && <ThemedText>ارجع إلى خطوات الطلب لإكمال البيانات</ThemedText>}
+                    {persistenceError && <ThemedText>تعذر حفظ المسودة بشكل آمن لن يتم الإرسال قبل حفظها</ThemedText>}
+                    {submission && <Pressable onPress={reconcile} disabled={sending}><ThemedText>التحقق من إرسال الطلب السابق</ThemedText></Pressable>}
+                    {prescriptionExpected && !prescriptionAsset && <Pressable onPress={() => router.push('/prescription')}><ThemedText>إعادة اختيار صورة الوصفة</ThemedText></Pressable>}
                     {!!error && <ThemedText accessibilityRole="alert">{error}</ThemedText>}
 
                     <View style={styles.notice}>
