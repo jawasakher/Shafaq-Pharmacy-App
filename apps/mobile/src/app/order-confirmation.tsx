@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -6,9 +6,8 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
 export default function OrderConfirmationScreen() {
-    const handleTrackOrder = () => {
-        router.push('/order-tracking');
-    };
+    const { orderId } = useLocalSearchParams<{ orderId?: string }>();
+    if (!orderId) return <Redirect href="/medicine-request" />;
 
     return (
         <ThemedView style={styles.container}>
@@ -43,16 +42,16 @@ export default function OrderConfirmationScreen() {
 
                     <View style={styles.orderCard}>
                         <ThemedText style={styles.orderLabel}>
-                            حالة الطلب
+                            رقم الطلب
                         </ThemedText>
 
                         <ThemedText style={styles.orderStatus}>
-                            بانتظار تأكيد الصيدلية
+                            {orderId}
                         </ThemedText>
                     </View>
 
                     <Pressable
-                        onPress={handleTrackOrder}
+                        onPress={() => router.dismissTo('/(tabs)')}
                         hitSlop={8}
                         style={({ pressed }) => [
                             styles.button,
@@ -60,7 +59,7 @@ export default function OrderConfirmationScreen() {
                         ]}
                     >
                         <ThemedText style={styles.buttonText}>
-                            متابعة الطلب
+                            العودة إلى الرئيسية
                         </ThemedText>
 
                         <ThemedText style={styles.arrow}>
