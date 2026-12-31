@@ -119,6 +119,16 @@ export class OrdersService {
         return this.toOrderResponse(order);
     }
 
+    async getSubmissionStatus(customerId: string, key: string | undefined) {
+        if (typeof key !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(key)) throw new BadRequestException('Idempotency-Key is required');
+        const order = await this.prisma.order.findUnique({
+            where: { customerId_idempotencyKey: { customerId, idempotencyKey: key } },
+            select: { id: true, status: true, requiresPrescription: true, prescription: { select: { id: true, status: true } } },
+        });
+        if (!order) throw new NotFoundException('Order submission not found');
+        return order;
+    }
+
     async advancePreparation(orderId: string, actorUserId: string, to: 'PHARMACY_PREPARING' | 'READY_FOR_PICKUP', requestId?: string) {
         return this.prisma.$transaction(async tx => {
             await this.lockOrder(tx, orderId);

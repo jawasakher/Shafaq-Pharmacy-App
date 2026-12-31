@@ -205,6 +205,9 @@ describe('Orders API (e2e)', () => {
         expect(await prisma.orderItem.count({ where: { orderId } })).toBe(1);
         expect(await prisma.pharmacyAssignment.count({ where: { orderId } })).toBe(1);
         await submit({ ...payload, deliveryAddress: 'Changed' }).expect(409);
+        const receipt = await request(app.getHttpServer()).post('/api/v1/orders/submission-status').set('Authorization', `Bearer ${customer.token}`).set('Idempotency-Key', key).expect(200);
+        expect(receipt.body.id).toBe(orderId);
+        await request(app.getHttpServer()).post('/api/v1/orders/submission-status').set('Authorization', `Bearer ${other.token}`).set('Idempotency-Key', key).expect(404);
         const another = await submit(payload, other.token).expect(201);
         createdOrderIds.add(another.body.id);
         expect(another.body.id).not.toBe(orderId);

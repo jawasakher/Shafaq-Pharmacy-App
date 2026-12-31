@@ -57,6 +57,14 @@ export class OrdersController {
         return this.ordersService.listCustomerOrders(request.user.id);
     }
 
+    @Post('submission-status')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(CustomerIdentityGuard, RolesGuard)
+    @Roles('CUSTOMER')
+    submissionStatus(@Req() request: AuthenticatedRequest, @Headers('idempotency-key') key?: string) {
+        return this.ordersService.getSubmissionStatus(request.user.id, key);
+    }
+
     @Get(':orderId')
     @UseGuards(CustomerIdentityGuard, RolesGuard)
     @Roles('CUSTOMER')

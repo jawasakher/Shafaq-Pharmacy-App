@@ -38,13 +38,16 @@ export default function RootLayout() {
     const [sessionUser, setSessionUser] = useState<AuthUser | null>(null);
     const [sessionReady, setSessionReady] = useState(false);
     const [sessionOffline, setSessionOffline] = useState(false);
+    const sessionGeneration = useRef(0);
     const refreshSession = useCallback(async () => {
+        const generation = sessionGeneration.current;
         try {
             const result = await verifyServerSession();
+            if (generation !== sessionGeneration.current) return;
             setSessionUser(result.valid ? result.user ?? null : null);
             setSessionOffline(Boolean(result.offline));
         } catch {
-            setSessionUser(null); setSessionOffline(true);
+            if (generation === sessionGeneration.current) { setSessionUser(null); setSessionOffline(true); }
         } finally { setSessionReady(true); }
     }, []);
     const notificationListener = useRef<Notifications.Subscription | null>(null);
@@ -59,6 +62,7 @@ export default function RootLayout() {
 
     useEffect(() => {
         const unsubscribe = subscribeSession(({user,reason}) => {
+            sessionGeneration.current++;
             setSessionUser(user); setSessionOffline(false);
             if (reason === 'expired') Alert.alert('انتهت الجلسة', 'يرجى تسجيل الدخول مجدداً');
         });
@@ -71,7 +75,7 @@ export default function RootLayout() {
 
     useEffect(() => {
         if (!sessionReady || !sessionUser || segments[0] === '(admin)' || segments[0] === '(delivery)' || segments[0] === '(pharmacist)' || segments[0] === '(tabs)') return;
-        if (segments.length > 0 && segments[0] !== 'auth') return;
+        if (segments.length > 0 && segments[0] !== 'auth' && segments[0] !== 'index') return;
         if (sessionUser.role === 'ADMIN') router.replace('/(admin)' as any);
         else if (sessionUser.role === 'DRIVER') router.replace('/(delivery)/' as any);
         else if (sessionUser.role === 'OWNER' || sessionUser.role === 'PHARMACIST') router.replace('/(pharmacist)/' as any);
