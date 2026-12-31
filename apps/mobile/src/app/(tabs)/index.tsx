@@ -46,6 +46,8 @@ export default function HomeScreen() {
 
               <Pressable
                 onPress={() => router.push('/notifications')}
+                accessibilityRole="button"
+                accessibilityLabel="فتح الإشعارات"
                 style={styles.locationBadge}
               >
                 <ThemedText style={styles.locationIcon}>

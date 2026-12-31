@@ -125,6 +125,7 @@ export default function PrivacySecurityScreen() {
 
             <Switch
               value={notificationsEnabled}
+              accessibilityLabel="إشعارات الجهاز"
               disabled={savingNotifications}
               onValueChange={handleNotificationsChange}
               trackColor={{
