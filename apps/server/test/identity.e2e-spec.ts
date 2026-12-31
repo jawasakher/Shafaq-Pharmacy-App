@@ -33,7 +33,8 @@ describe('Identity authentication (e2e)', () => {
   let prisma: PrismaService;
   let sessions: AuthSessionService;
 
-  beforeEach(() => app.get(AuthRateLimitService).reset());
+  // Unique synthetic secret per test creates distinct HMAC buckets without resetting database data.
+  beforeEach(() => { process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex'); });
 
   beforeAll(async () => {
     process.env.SHAFAQ_OTP_HASH_SECRET = randomBytes(32).toString('hex');
@@ -417,5 +418,69 @@ describe('Identity authentication (e2e)', () => {
       await request(app.getHttpServer()).post('/api/v1/auth/mfa/verify').set('Authorization', `Bearer ${pre.token}`).send({ code: fixtureTotpCode(Math.floor(Date.now() / 30000)) }).expect(401);
       expect(await prisma.authSession.count({ where: { userId: user.id, type: 'INTERNAL' } })).toBe(0);
     } finally { vi.unstubAllEnvs(); }
+  });
+  it('enforces phone limit across concurrent service instances and process restart', async () => {
+    const a = new AuthRateLimitService(prisma);
+    const b = new AuthRateLimitService(prisma);
+    const phone = nextTestPhone();
+    const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(phone, `192.0.2.${i+1}`, `device-${i}`)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(3);
+    for (const rejection of results.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+    const restarted = new AuthRateLimitService(prisma);
+    await expect(restarted.consumeOtpRequest(phone, '198.51.100.1', 'new-device')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('enforces IP and device limits independently across service instances', async () => {
+    const a = new AuthRateLimitService(prisma);
+    const b = new AuthRateLimitService(prisma);
+    const ip = '192.0.2.111';
+    const ipResults = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(nextTestPhone(), i % 2 ? `::ffff:${ip}` : ip, `unique-${i}`)));
+    expect(ipResults.filter(result => result.status === 'fulfilled')).toHaveLength(10);
+    for (const rejection of ipResults.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+    const device = 'shared-test-device';
+    const deviceResults = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).consumeOtpRequest(nextTestPhone(), `198.51.100.${i+1}`, device)));
+    expect(deviceResults.filter(result => result.status === 'fulfilled')).toHaveLength(5);
+    for (const rejection of deviceResults.filter(result => result.status === 'rejected')) expect(rejection.reason).toMatchObject({ status: 429 });
+  });
+
+  it('opens a new window for the exact expired test bucket without any reset', async () => {
+    const service = new AuthRateLimitService(prisma);
+    const phone = nextTestPhone();
+    const secret = process.env.SHAFAQ_OTP_HASH_SECRET!;
+    const key = createHmac('sha256', secret).update(`otp-rate-limit:v1:phone:${phone}`).digest('hex');
+    for (let i=0;i<3;i++) await service.consumeOtpRequest(phone, `192.0.2.${i+1}`);
+    await expect(service.consumeOtpRequest(phone, '192.0.2.4')).rejects.toMatchObject({ status: 429 });
+    // Expire only this test's known synthetic HMAC bucket (not a general DB reset).
+    await prisma.otpRateLimitBucket.update({ where: { key }, data: { resetAt: new Date(0) } });
+    await service.consumeOtpRequest(phone, '192.0.2.5');
+    expect(await prisma.otpRateLimitBucket.findUniqueOrThrow({ where: { key } })).toMatchObject({ count: 1 });
+  });
+
+  it('does not deliver an OTP on rate-limit database failure', async () => {
+    const phone = nextTestPhone();
+    const spy = vi.spyOn(prisma,'$transaction').mockRejectedValueOnce(new Error('synthetic outage'));
+    try {
+      await request(app.getHttpServer()).post('/api/v1/auth/otp/request').send({ phone }).expect(503);
+      expect(otpDelivery.getCode(phone)).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+  it('does not bypass the phone ceiling by omitting the leading plus or changing device', async () => {
+    const phone = nextTestPhone();
+    const call = (number: string, device: string) => request(app.getHttpServer()).post('/api/v1/auth/otp/request').set('x-device-id', device).send({ phone: number });
+    await call(phone, 'device-1').expect(201);
+    await call(phone.slice(1), 'device-2').expect(409);
+    await call(phone, 'device-3').expect(409);
+    await call(phone.slice(1), 'device-4').expect(429);
+  });
+
+  it('rolls back other scope counters when any scope denies a request', async () => {
+    const mainPhone = nextTestPhone();
+    const deniedIp = '192.0.2.222';
+    const secret = process.env.SHAFAQ_OTP_HASH_SECRET!;
+    const mainIpKey = createHmac('sha256', secret).update(`otp-rate-limit:v1:ip:${deniedIp}`).digest('hex');
+    const service = new AuthRateLimitService(prisma);
+    for (let i=0;i<3;i++) await service.consumeOtpRequest(mainPhone, `192.0.2.${i+1}`);
+    await expect(service.consumeOtpRequest(mainPhone, deniedIp)).rejects.toMatchObject({ status: 429 });
+    expect(await prisma.otpRateLimitBucket.findUnique({ where: { key: mainIpKey } })).toBeNull();
   });
 });

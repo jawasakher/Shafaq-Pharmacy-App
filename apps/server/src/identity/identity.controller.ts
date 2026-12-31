@@ -56,7 +56,7 @@ export class IdentityController {
       throw new ForbiddenException('Invalid purpose specified');
     }
 
-    this.rateLimit.consumeOtpRequest(
+    await this.rateLimit.consumeOtpRequest(
       this.phones.normalize(body.phone),
       request.ip ?? '',
       deviceId,

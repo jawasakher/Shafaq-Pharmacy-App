@@ -10,6 +10,6 @@
 
 ## Residual concerns to review before release
 
-- OTP issuance rate limit is process-local; multi-instance deployments need durable or shared rate-limiting and a documented abuse policy. OTP verification attempt count and MFA counters are durable in PostgreSQL.
+- OTP issuance rate limits are now durable in PostgreSQL: 3 requests per normalized phone, 10 per IP, 5 per device in 15-minute windows; all buckets are checked and consumed atomically using database time and domain-separated HMAC keys. Rotation of `SHAFAQ_OTP_HASH_SECRET` also retires previous active rate-limit buckets, so coordinate rotations. Before release, document a privacy retention policy for expired HMAC buckets and a bounded cleanup job; review trusted reverse-proxy configuration and abuse thresholds. OTP verification attempt counts and MFA counters are durable as well.
 - Pharmacy/driver eligibility is checked at internal login and resource-specific service authorization applies; audit every privileged resource operation for approval changes during active sessions. Approval/revocation across a user's multiple pharmacies still needs explicit acceptance tests.
 - This patch does not establish phone ownership for email-only accounts and does not send real OTPs or notifications. Do not enable production before verifying the approved provider configuration and enrollment/recovery policy.

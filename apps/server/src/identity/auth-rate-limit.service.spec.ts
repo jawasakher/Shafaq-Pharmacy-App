@@ -1,53 +1,57 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import { randomBytes } from 'node:crypto';
 import { AuthRateLimitService } from './auth-rate-limit.service.js';
-import { HttpException } from '@nestjs/common';
+import type { PrismaService } from '../prisma/prisma.service.js';
 
+// Unit tests inspect parameterization and fail-closed behavior; concurrency,
+// expiry and actual limits are covered against PostgreSQL in E2E tests.
 describe('AuthRateLimitService', () => {
+  const query = vi.fn();
+  const transaction = vi.fn();
   let service: AuthRateLimitService;
-
   beforeEach(() => {
-    service = new AuthRateLimitService();
+    vi.stubEnv('SHAFAQ_OTP_HASH_SECRET', randomBytes(32).toString('hex'));
+    query.mockReset().mockResolvedValue([{ count: 1 }]);
+    transaction
+      .mockReset()
+      .mockImplementation((fn) => fn({ $queryRaw: query }));
+    service = new AuthRateLimitService({
+      $transaction: transaction,
+    } as unknown as PrismaService);
   });
+  afterEach(() => vi.unstubAllEnvs());
 
-  it('allows requests within phone limit (3) and rejects on 4th', () => {
-    service.consumeOtpRequest('+963991111111', '127.0.0.1', 'device-1');
-    service.consumeOtpRequest('+963991111111', '127.0.0.2', 'device-2');
-    service.consumeOtpRequest('+963991111111', '127.0.0.3', 'device-3');
-
-    expect(() =>
-      service.consumeOtpRequest('+963991111111', '127.0.0.4', 'device-4'),
-    ).toThrow(HttpException);
+  it('uses HMAC-only keys and preserves distinct per-scope limits', async () => {
+    await service.consumeOtpRequest('+963991111111', '127.0.0.1', 'device-1');
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(
+      query.mock.calls.map((call) => call[2]).sort((a, b) => a - b),
+    ).toEqual([3, 5, 10]);
+    const keys = query.mock.calls.map((call) => call[1]);
+    expect(new Set(keys).size).toBe(3);
+    expect(keys.every((key) => /^[0-9a-f]{64}$/.test(key))).toBe(true);
+    expect(JSON.stringify(query.mock.calls)).not.toContain('device-1');
+    expect(JSON.stringify(query.mock.calls)).not.toContain('127.0.0.1');
+    expect(JSON.stringify(query.mock.calls)).not.toContain('+963991111111');
   });
-
-  it('enforces IP limit (10) independently', () => {
-    for (let i = 1; i <= 10; i++) {
-      service.consumeOtpRequest(`+96399100000${i}`, '192.168.1.1', `device-${i}`);
-    }
-
-    expect(() =>
-      service.consumeOtpRequest('+963991999999', '192.168.1.1', 'device-new'),
-    ).toThrow(HttpException);
+  it('rejects if an atomic DB update reaches its ceiling', async () => {
+    query.mockResolvedValueOnce([]);
+    await expect(
+      service.consumeOtpRequest('+963991111111', '127.0.0.1'),
+    ).rejects.toMatchObject({ status: 429 });
   });
-
-  it('enforces Device limit (5) independently', () => {
-    for (let i = 1; i <= 5; i++) {
-      service.consumeOtpRequest(`+96399100000${i}`, `10.0.0.${i}`, 'shared-device-1');
-    }
-
-    expect(() =>
-      service.consumeOtpRequest('+963991999999', '10.0.0.99', 'shared-device-1'),
-    ).toThrow(HttpException);
+  it('fails closed on database failure', async () => {
+    transaction.mockRejectedValueOnce(new Error('synthetic outage'));
+    await expect(
+      service.consumeOtpRequest('+963991111111', '127.0.0.1'),
+    ).rejects.toMatchObject({ status: 503 });
   });
-
-  it('allows resetting rate limit buckets', () => {
-    service.consumeOtpRequest('+963991111111', '127.0.0.1', 'device-1');
-    service.consumeOtpRequest('+963991111111', '127.0.0.2', 'device-2');
-    service.consumeOtpRequest('+963991111111', '127.0.0.3', 'device-3');
-
-    service.reset();
-
-    expect(() =>
-      service.consumeOtpRequest('+963991111111', '127.0.0.1', 'device-1'),
-    ).not.toThrow();
+  it('fails closed without a strong hashing secret', async () => {
+    vi.stubEnv('SHAFAQ_OTP_HASH_SECRET', 'weak-synthetic');
+    await expect(
+      service.consumeOtpRequest('+963991111111', '127.0.0.1'),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

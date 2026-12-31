@@ -231,6 +231,14 @@ model DeviceToken {
   @@index([userId])
 }
 
+model OtpRateLimitBucket {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+
+  @@index([resetAt])
+}
+
 model OtpChallenge {
   id         String    @id @default(uuid())
   phoneHash  String
