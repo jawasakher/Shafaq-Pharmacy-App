@@ -8,5 +8,6 @@ import { PharmacyService } from './pharmacy.service.js';
     imports: [IdentityModule],
     controllers: [PharmacyController],
     providers: [PharmacyService],
+    exports: [PharmacyService],
 })
 export class PharmacyModule {}

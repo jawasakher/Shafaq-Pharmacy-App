@@ -101,12 +101,13 @@ export class PharmacyController {
     @Roles('ADMIN')
     @Post('admin/:pharmacyId/approve')
     async approveApplication(
-        @Req() request: { params: { pharmacyId: string } },
+        @Req() request: { params: { pharmacyId: string }; user: { id: string } },
     ) {
         return {
             success: true,
             data: await this.pharmacyService.approveApplication(
                 request.params.pharmacyId,
+                request.user.id,
             ),
         };
     }
@@ -115,12 +116,13 @@ export class PharmacyController {
     @Roles('ADMIN')
     @Post('admin/:pharmacyId/reject')
     async rejectApplication(
-        @Req() request: { params: { pharmacyId: string } },
+        @Req() request: { params: { pharmacyId: string }; user: { id: string } },
     ) {
         return {
             success: true,
             data: await this.pharmacyService.rejectApplication(
                 request.params.pharmacyId,
+                request.user.id,
             ),
         };
     }
@@ -129,12 +131,13 @@ export class PharmacyController {
     @Roles('ADMIN')
     @Post('admin/:pharmacyId/suspend')
     async suspendPharmacy(
-        @Req() request: { params: { pharmacyId: string } },
+        @Req() request: { params: { pharmacyId: string }; user: { id: string } },
     ) {
         return {
             success: true,
             data: await this.pharmacyService.suspendPharmacy(
                 request.params.pharmacyId,
+                request.user.id,
             ),
         };
     }

@@ -247,28 +247,35 @@ export class PharmacyService {
         });
     }
 
-    async approveApplication(pharmacyId: string) {
+    async approveApplication(pharmacyId: string, actorUserId: string) {
         return this.transitionApproval(
             pharmacyId,
             'PENDING_APPROVAL',
             'APPROVED',
+            actorUserId,
         );
     }
 
-    async rejectApplication(pharmacyId: string) {
+    async rejectApplication(pharmacyId: string, actorUserId: string) {
         return this.transitionApproval(
             pharmacyId,
             'PENDING_APPROVAL',
             'REJECTED',
+            actorUserId,
         );
     }
 
-    async suspendPharmacy(pharmacyId: string) {
+    async suspendPharmacy(pharmacyId: string, actorUserId: string) {
         return this.transitionApproval(
             pharmacyId,
             'APPROVED',
             'SUSPENDED',
+            actorUserId,
         );
+    }
+
+    async restorePharmacy(pharmacyId: string, actorUserId: string) {
+        return this.transitionApproval(pharmacyId, 'SUSPENDED', 'APPROVED', actorUserId);
     }
 
     async openPharmacy(
@@ -283,7 +290,8 @@ export class PharmacyService {
             );
         }
 
-        const result = await this.prisma.pharmacy.updateMany({
+        return this.prisma.$transaction(async tx => {
+        const result = await tx.pharmacy.updateMany({
             where: {
                 id: pharmacyId,
                 approvalStatus: 'APPROVED',
@@ -303,7 +311,8 @@ export class PharmacyService {
             );
         }
 
-        return this.prisma.pharmacy.findUniqueOrThrow({
+        await tx.auditLog.create({ data: { actorId: actorUserId, action: 'PHARMACY_OPERATION_CHANGED', entityType: 'Pharmacy', entityId: pharmacyId, metadata: { from: 'CLOSED', to: 'OPEN' } } });
+        return tx.pharmacy.findUniqueOrThrow({
             where: {
                 id: pharmacyId,
             },
@@ -313,6 +322,7 @@ export class PharmacyService {
                 approvalStatus: true,
                 operationalStatus: true,
             },
+        });
         });
     }
 
@@ -328,7 +338,8 @@ export class PharmacyService {
             );
         }
 
-        const result = await this.prisma.pharmacy.updateMany({
+        return this.prisma.$transaction(async tx => {
+        const result = await tx.pharmacy.updateMany({
             where: {
                 id: pharmacyId,
                 operationalStatus: 'OPEN',
@@ -347,7 +358,8 @@ export class PharmacyService {
             );
         }
 
-        return this.prisma.pharmacy.findUniqueOrThrow({
+        await tx.auditLog.create({ data: { actorId: actorUserId, action: 'PHARMACY_OPERATION_CHANGED', entityType: 'Pharmacy', entityId: pharmacyId, metadata: { from: 'OPEN', to: 'CLOSED' } } });
+        return tx.pharmacy.findUniqueOrThrow({
             where: {
                 id: pharmacyId,
             },
@@ -358,17 +370,20 @@ export class PharmacyService {
                 operationalStatus: true,
             },
         });
+        });
     }
 
     private async transitionApproval(
         pharmacyId: string,
         expectedStatus:
             | 'PENDING_APPROVAL'
-            | 'APPROVED',
+            | 'APPROVED'
+            | 'SUSPENDED',
         nextStatus:
             | 'APPROVED'
             | 'REJECTED'
             | 'SUSPENDED',
+        actorUserId: string,
     ) {
         return this.prisma.$transaction(async tx => {
             const result = await tx.pharmacy.updateMany({
@@ -416,6 +431,7 @@ export class PharmacyService {
                     data: { revokedAt: new Date() },
                 });
             }
+            await tx.auditLog.create({ data: { actorId: actorUserId, action: 'PHARMACY_APPROVAL_CHANGED', entityType: 'Pharmacy', entityId: pharmacyId, metadata: { from: expectedStatus, to: nextStatus } } });
             return tx.pharmacy.findUniqueOrThrow({
                 where: {
                     id: pharmacyId,

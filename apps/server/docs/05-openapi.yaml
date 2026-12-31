@@ -52,7 +52,7 @@ paths:
     post:
       tags: [Identity]
       security: []
-      summary: Request phone OTP
+      summary: Request OTP at the registered destination
       requestBody:
         required: true
         content:
@@ -60,18 +60,15 @@ paths:
             schema:
               $ref: '#/components/schemas/OtpRequest'
       responses:
-        '200':
-          description: OTP request accepted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
+        '201':
+          description: OTP delivery accepted; no OTP is returned
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /auth/otp/verify:
     post:
       tags: [Identity]
       security: []
-      summary: Verify phone OTP and establish a session
+      summary: Verify OTP; admin receives a restricted PRE_MFA session only
       requestBody:
         required: true
         content:
@@ -79,16 +76,102 @@ paths:
             schema:
               $ref: '#/components/schemas/OtpVerify'
       responses:
-        '200':
-          description: Authentication successful
+        '201':
+          description: OTP verified (requiresMfa indicates PRE_MFA token)
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthResponse'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /auth/mfa/setup:
+    post:
+      tags: [Identity]
+      summary: Prepare admin MFA enrollment on the live PRE_MFA token
+      description: Returns the same encrypted-at-rest enrollment secret for retries on that token. No cache; never logged.
+      responses:
+        '201':
+          description: Enrollment secret and otpauth URI
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    type: object
+                    required: [secret, otpauthUri]
+                    properties:
+                      secret: {type: string}
+                      otpauthUri: {type: string}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/mfa/enable:
+    post:
+      tags: [Identity]
+      summary: Validate enrolled MFA secret and promote PRE_MFA session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '201':
+          description: Full internal session after successful MFA
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/mfa/verify:
+    post:
+      tags: [Identity]
+      summary: Verify enrolled admin MFA, prevent reuse, and promote session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '201':
+          description: Full internal session after successful MFA
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/mfa/cancel:
+    post:
+      tags: [Identity]
+      summary: Revoke abandoned PRE_MFA enrollment token and discard pending key
+      responses:
+        '201':
+          description: PRE_MFA token revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/logout:
+    post:
+      tags: [Identity]
+      summary: Atomically revoke authenticated session and user device tokens
+      responses:
+        '201':
+          description: Session revoked and audited
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /me:
     get:
@@ -1259,21 +1342,213 @@ paths:
         '404':
           description: Notification unavailable to caller
 
-  /admin/pharmacies:
+  /admin/dashboard/metrics:
     get:
       tags: [Admin]
-      summary: List pharmacies for administration
-      description: Admin only. Includes approval and operational status.
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
+      summary: Get current authoritative aggregate metrics (ADMIN with MFA only)
       responses:
         '200':
-          description: Admin pharmacy list
+          description: Aggregate counts; absent records represent zero only on successful response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PharmacyListResponse'
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, const: true}
+                  data:
+                    type: object
+                    required: [usersByRole, ordersByStatus, driversByAvailability, pharmaciesByApproval, consultationsByStatus]
+                    properties:
+                      usersByRole: {type: object, additionalProperties: {type: integer}}
+                      ordersByStatus: {type: object, additionalProperties: {type: integer}}
+                      driversByAvailability: {type: object, additionalProperties: {type: integer}}
+                      pharmaciesByApproval: {type: object, additionalProperties: {type: integer}}
+                      consultationsByStatus: {type: object, additionalProperties: {type: integer}}
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/pharmacies:
+    get:
+      tags: [Admin]
+      summary: Pharmacy registration/approval and operational metadata
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/drivers:
+    get:
+      tags: [Admin]
+      summary: Driver approval and availability metadata
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/orders:
+    get:
+      tags: [Admin]
+      summary: Order identifiers and state metadata
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: User identifiers, names, roles and creation time; no credential/contact data
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/transfers:
+    get:
+      tags: [Admin]
+      summary: Pharmacy assignment and transfer metadata
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/deliveries:
+    get:
+      tags: [Admin]
+      summary: Delivery state and last location timestamp; no addresses or coordinates
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/consultations:
+    get:
+      tags: [Admin]
+      summary: Consultation assignment and lifecycle metadata; no clinical data or messages
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Operational audit events, actor and entity metadata; no sensitive JSON metadata
+      parameters:
+        - name: page
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100000, default: 1}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Paginated safe operational metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
 
@@ -1282,7 +1557,8 @@ paths:
       - $ref: '#/components/parameters/PharmacyId'
     patch:
       tags: [Admin]
-      summary: Approve, reject, or suspend a pharmacy
+      summary: Approve, reject, suspend or restore pharmacy according to state matrix
+      description: ADMIN only; explicitly confirm approval checks before action. Changes are audited atomically. No arbitrary state mutation.
       requestBody:
         required: true
         content:
@@ -1290,42 +1566,24 @@ paths:
             schema:
               type: object
               required: [approvalStatus]
+              additionalProperties: false
               properties:
-                approvalStatus:
-                  $ref: '#/components/schemas/PharmacyApprovalStatus'
-                reason:
-                  type: string
-                  maxLength: 1000
+                approvalStatus: {type: string, enum: [APPROVED, REJECTED, SUSPENDED]}
       responses:
         '200':
-          description: Pharmacy approval updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
+          description: Approval transition persisted
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
-
-  /admin/drivers:
-    get:
-      tags: [Admin]
-      summary: List drivers for administration
-      responses:
-        '200':
-          description: Driver list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
 
   /admin/drivers/{driverId}/approval:
     parameters:
       - $ref: '#/components/parameters/DriverId'
     patch:
       tags: [Admin]
-      summary: Approve, reject, or suspend a driver
+      summary: Approve, reject, suspend or restore driver according to state matrix
+      description: Requires ADMIN MFA. Active delivery and unresolved custody block approval mutation. No automatic assignment or availability change to AVAILABLE.
       requestBody:
         required: true
         content:
@@ -1333,59 +1591,23 @@ paths:
             schema:
               type: object
               required: [approvalStatus]
+              additionalProperties: false
               properties:
-                approvalStatus:
-                  $ref: '#/components/schemas/DriverApprovalStatus'
-                reason:
-                  type: string
-                  maxLength: 1000
+                approvalStatus: {type: string, enum: [APPROVED, REJECTED, SUSPENDED]}
       responses:
         '200':
-          description: Driver approval updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SuccessResponse'
-
-  /admin/orders:
-    get:
-      tags: [Admin]
-      summary: List orders for administration
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/OrderStatus'
-      responses:
-        '200':
-          description: Admin order list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderListResponse'
-
-  /admin/audit-logs:
-    get:
-      tags: [Admin]
-      summary: List audit logs
-      description: Audit metadata may be visible to Admin, but consultation message content is not exposed.
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-      responses:
-        '200':
-          description: Audit log list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuditLogListResponse'
+          description: Safe audited approval transition persisted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
-      description: Secure backend session/access token. Production internal users require MFA.
+      description: Opaque revocable backend session token. ADMIN requires MFA; PRE_MFA cannot access ordinary protected APIs.
 
   parameters:
     AddressId:
@@ -1563,39 +1785,38 @@ components:
       type: object
       required: [phone]
       properties:
-        phone:
-          type: string
-          minLength: 7
-          maxLength: 20
-
+        phone: {type: string, pattern: '^\+?[1-9][0-9]{7,14}$'}
+        email: {type: string, format: email}
+        username: {type: string}
+        purpose: {type: string, enum: [CUSTOMER, INTERNAL], default: CUSTOMER}
     OtpVerify:
-      type: object
-      required: [phone, otp]
-      properties:
-        phone:
-          type: string
-        otp:
-          type: string
-          minLength: 4
-          maxLength: 10
-
+      allOf:
+        - $ref: '#/components/schemas/OtpRequest'
+        - type: object
+          required: [code]
+          properties:
+            code: {type: string, pattern: '^[0-9]{6}$'}
     AuthResponse:
       type: object
-      required: [success, requestId, data]
+      required: [success, data]
       properties:
-        success:
-          type: boolean
-          const: true
-        requestId:
-          type: string
+        success: {type: boolean, const: true}
+        requestId: {type: string}
         data:
           type: object
-          required: [accessToken, user]
+          required: [user, session]
           properties:
-            accessToken:
-              type: string
             user:
               $ref: '#/components/schemas/User'
+            session:
+              type: object
+              required: [sessionId, token, expiresAt]
+              properties:
+                sessionId: {type: string, format: uuid}
+                token: {type: string}
+                expiresAt: {type: string, format: date-time}
+            requiresMfa: {type: boolean}
+            setupRequired: {type: boolean}
 
     User:
       type: object
@@ -2221,54 +2442,63 @@ components:
               type: string
               nullable: true
 
-    AuditLog:
+    AdminPageResponse:
       type: object
-      required: [id, action, createdAt]
+      required: [success, data]
       properties:
-        id:
-          type: string
-          format: uuid
-        actorUserId:
-          type: string
-          format: uuid
-          nullable: true
-        action:
-          type: string
-        entityType:
-          type: string
-        entityId:
-          type: string
-          nullable: true
-        requestId:
-          type: string
-          nullable: true
-        metadata:
-          type: object
-          additionalProperties: true
-        createdAt:
-          type: string
-          format: date-time
-
-    AuditLogListResponse:
-      type: object
-      required: [success, requestId, data]
-      properties:
-        success:
-          type: boolean
-          const: true
-        requestId:
-          type: string
+        success: {type: boolean, const: true}
+        requestId: {type: string}
         data:
           type: object
-          required: [items]
+          required: [items, pagination]
+          properties:
+            items:
+              type: array
+              items: {type: object}
+            pagination:
+              $ref: '#/components/schemas/AdminPagination'
+    AdminPagination:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page: {type: integer, minimum: 1}
+        limit: {type: integer, minimum: 1, maximum: 50}
+        total: {type: integer, minimum: 0}
+        totalPages: {type: integer, minimum: 0}
+    AuditLog:
+      type: object
+      required: [id, action, entityType, entityId, createdAt]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        actor:
+          type: [object, 'null']
+          properties:
+            id: {type: string, format: uuid}
+            name: {type: [string, 'null']}
+            role:
+              $ref: '#/components/schemas/UserRole'
+        action: {type: string}
+        entityType: {type: string}
+        entityId: {type: string}
+        requestId: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+    AuditLogListResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, const: true}
+        requestId: {type: string}
+        data:
+          type: object
+          required: [items, pagination]
           properties:
             items:
               type: array
               items:
                 $ref: '#/components/schemas/AuditLog'
-            nextCursor:
-              type: string
-              nullable: true
+            pagination:
+              $ref: '#/components/schemas/AdminPagination'
 
     UserRole:
       type: string
