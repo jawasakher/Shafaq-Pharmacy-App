@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 
 import { PrimaryButton } from '@/components/ui/primary-button';
 import { ShafaqCard } from '@/components/ui/shafaq-card';
@@ -15,10 +15,8 @@ type DeliveryOffer = {
   status: string;
   delivery: {
     pickupAddress: string;
-    dropoffAddress: string;
     order: {
       id: string;
-      totalAmount: number;
     };
   };
 };
@@ -27,10 +25,12 @@ export default function DeliveryTasksScreen() {
   const [offers, setOffers] = useState<DeliveryOffer[]>([]);
   const [loading, setLoading] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
 
   const fetchOffers = async () => {
     try {
       setLoading(true);
+      setErrorText(null);
       const res = await apiRequest<{
         success: boolean;
         data: DeliveryOffer[];
@@ -40,7 +40,8 @@ export default function DeliveryTasksScreen() {
         setOffers(res.data);
       }
     } catch {
-      // Ignore initial load error if offline
+      setOffers([]);
+      setErrorText("تعذر تحميل عروض التوصيل حاول مجدداً");
     } finally {
       setLoading(false);
     }
@@ -55,13 +56,12 @@ export default function DeliveryTasksScreen() {
   const handleAcceptOffer = async (offerId: string) => {
     try {
       setActionId(offerId);
-      const res = await apiRequest<{ success: boolean }>({
-        path: `/driver/offers/${offerId}/accept`,
-      } as any);
+      const res = await apiRequest<{ success: boolean }>(`/driver/offers/${offerId}/accept`, { method: 'POST' });
 
       if (res.success) {
         Alert.alert('نجاح', 'تم قبول طلب التوصيل بنجاح');
-        fetchOffers();
+        await fetchOffers();
+        router.push('/(delivery)/active');
       }
     } catch (error: any) {
       Alert.alert('خطأ', error.message || 'فشل قبول طلب التوصيل');
@@ -84,7 +84,7 @@ export default function DeliveryTasksScreen() {
             <ThemedText style={styles.subtitle}>استقبال وقبول عروض التوصيل القريبة</ThemedText>
           </View>
 
-          {offers.length === 0 ? (
+          {errorText ? <ThemedText>{errorText}</ThemedText> : offers.length === 0 ? (
             <ShafaqCard variant="elevated" style={styles.card}>
               <ThemedText style={styles.cardTitle}>لا توجد مهام جديدة حالياً</ThemedText>
               <ThemedText style={styles.cardDesc}>
@@ -97,18 +97,17 @@ export default function DeliveryTasksScreen() {
                 <ShafaqCard key={item.id} variant="elevated" style={styles.offerCard}>
                   <View style={styles.offerHeader}>
                     <ThemedText style={styles.orderBadge}>طلب #{item.delivery.order.id.slice(0, 8)}</ThemedText>
-                    <ThemedText style={styles.amountText}>{item.delivery.order.totalAmount} ل.س</ThemedText>
                   </View>
 
                   <View style={styles.routeContainer}>
                     <ThemedText style={styles.routeLabel}>من: {item.delivery.pickupAddress}</ThemedText>
-                    <ThemedText style={styles.routeLabel}>إلى: {item.delivery.dropoffAddress}</ThemedText>
+                    <ThemedText style={styles.routeLabel}>تظهر تفاصيل الوجهة والأجرة بعد القبول</ThemedText>
                   </View>
 
                   <PrimaryButton
                     title={actionId === item.id ? 'جاري القبول...' : 'قبول التوصيل'}
                     onPress={() => handleAcceptOffer(item.id)}
-                    disabled={actionId === item.id}
+                    disabled={actionId !== null}
                   />
                 </ShafaqCard>
               ))}
