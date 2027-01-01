@@ -60,11 +60,11 @@ export default function PrescriptionScreen() {
 
                 <View style={styles.info}>
                     <Text style={styles.infoTitle}>
-                        الوصفة اختيارية
+                        تحديد ضرورة الوصفة
                     </Text>
 
                     <Text style={styles.infoText}>
-                        يمكنك متابعة الطلب بدون وصفة إذا لم تكن بحاجة إليها
+                        يمكنك إرسال الطلب للمراجعة دون صورة والصيدلي يحدد ضرورة الوصفة ولا يكتمل التسعير قبل اعتمادها عند الحاجة
                     </Text>
                 </View>
 
@@ -91,7 +91,7 @@ export default function PrescriptionScreen() {
                     }}
                 >
                     <Text style={styles.skipText}>
-                        المتابعة بدون وصفة
+                        إرسال للمراجعة دون صورة وصفة
                     </Text>
                 </Pressable>
             </ScrollView>

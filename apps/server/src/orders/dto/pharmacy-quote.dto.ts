@@ -1,5 +1,6 @@
 import {
     IsArray,
+    IsIn,
     IsBoolean,
     IsNumber,
     IsOptional,
@@ -24,6 +25,9 @@ export class PharmacyQuoteItemDto {
 }
 
 export class PharmacyQuoteDto {
+    @IsIn(['NEW_LIRA'])
+    currencyUnit!: 'NEW_LIRA';
+
     @IsArray()
     @ValidateNested({ each: true })
     @Type(() => PharmacyQuoteItemDto)

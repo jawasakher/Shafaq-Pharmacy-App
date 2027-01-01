@@ -29,7 +29,7 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
   });
   afterAll(async () => { await app?.close(); });
 
-  async function actor(role: 'CUSTOMER'|'OWNER'|'DRIVER') {
+  async function actor(role: 'CUSTOMER'|'OWNER'|'DRIVER'|'PHARMACIST') {
     const user = await prisma.user.create({ data:{phone:phone(),role} });
     const auth = role === 'CUSTOMER' ? await sessions.createCustomerSession(user.id) : await sessions.createInternalSession(user.id);
     return { user, auth:token(auth.token) };
@@ -44,9 +44,16 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     const pharmacy=await prisma.pharmacy.create({data:{name:'Synthetic delivery test pharmacy',address:'Synthetic pickup',latitude:35.5,longitude:35.7,approvalStatus:'APPROVED',operationalStatus:'OPEN'}});
     await prisma.pharmacyMember.create({data:{userId:owner.user.id,pharmacyId:pharmacy.id,role:'OWNER',status:'ACTIVE'}});
     const order=await prisma.order.create({data:{customerId:customer.user.id,pharmacyId:pharmacy.id,status:'READY_FOR_PICKUP',
-      deliveryAddress:'Synthetic destination',deliveryLatitude:35.51,deliveryLongitude:35.71,medicineSubtotal:125,deliveryFee:75,totalAmount:200,
-      payments:{create:{status:'PAID',paidAt:new Date(),idempotencyKey:'synthetic-delivery-happy',provider:'SYNTHETIC_ISOLATED_TEST',amount:200,currency:'SYP'}},
+      deliveryAddress:'Synthetic destination',deliveryLatitude:35.51,deliveryLongitude:35.71,medicineSubtotal:125,deliveryFee:75,totalAmount:200,currencyUnit:'NEW_LIRA',pricingCurrencyUnit:'NEW_LIRA',
+      payments:{create:{status:'PAID',paidAt:new Date(),idempotencyKey:'synthetic-delivery-happy',provider:'SYNTHETIC_ISOLATED_TEST',amount:200,currency:'SYP',currencyUnit:'NEW_LIRA'}},
       assignments:{create:{pharmacyId:pharmacy.id,status:'ACTIVE'}}}});
+    // Synthetic historical dispatch fixture has an explicitly recorded pharmacy review.
+    const staff=await actor('PHARMACIST');
+    await prisma.pharmacyMember.create({data:{userId:staff.user.id,pharmacyId:pharmacy.id,role:'PHARMACIST',status:'ACTIVE'}});
+    const assigned=await prisma.pharmacyAssignment.findFirstOrThrow({where:{orderId:order.id,status:'ACTIVE'}});
+    const item=await prisma.orderItem.create({data:{orderId:order.id,medicineName:'Synthetic delivery product',quantity:1,status:'AVAILABLE',unitPrice:125,totalPrice:125}});
+    await prisma.orderItemSafetyReview.create({data:{orderItemId:item.id,assignmentId:assigned.id,reviewerId:staff.user.id,
+      decision:'NON_PRESCRIPTION',revision:1,productName:'Synthetic product',strength:'TEST',dosageForm:'TEST',packageDescription:'TEST',evidenceReference:'SYNTHETIC FIXTURE ONLY'}});
     const get=(path:string,auth:string)=>request(app.getHttpServer()).get(api(path)).set('Authorization',auth);
     const post=(path:string,auth:string,body:object={})=>request(app.getHttpServer()).post(api(path)).set('Authorization',auth).send(body);
     const dispatch='/pharmacy-delivery/orders/'+order.id+'/dispatch';
@@ -60,6 +67,9 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     await prisma.payment.update({where:{id:payment.id},data:{amount:200,currency:'USD'}});
     await post(dispatch,owner.auth).expect(409);
     await prisma.payment.update({where:{id:payment.id},data:{currency:'SYP'}});
+    await prisma.payment.update({where:{id:payment.id},data:{currencyUnit:'UNVERIFIED'}});
+    await post(dispatch,owner.auth).expect(409);
+    await prisma.payment.update({where:{id:payment.id},data:{currencyUnit:'NEW_LIRA'}});
     const created=await post(dispatch,owner.auth).expect(200);
     const id=created.body.data.id as string;
     expect(created.body.data.offerCount).toBeGreaterThanOrEqual(2);
@@ -86,7 +96,7 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     await post('/driver/availability',loser.auth,{availability:'BUSY'}).expect(400);
     const prefix='/driver/deliveries/'+id;
     await post(prefix+'/pickup',winner.auth).expect(409);
-    await post(prefix+'/complete',winner.auth,{receivedAmount:75}).expect(409);
+    await post(prefix+'/complete',winner.auth,{receivedAmount:75,currencyUnit:'NEW_LIRA'}).expect(409);
     await post(prefix+'/status',loser.auth,{status:'GOING_TO_PHARMACY'}).expect(404);
     await post(prefix+'/status',winner.auth,{status:'GOING_TO_PHARMACY'}).expect(200);
     await post(prefix+'/status',winner.auth,{status:'ARRIVED_AT_PHARMACY'}).expect(200);
@@ -116,12 +126,16 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     expect(otpResponses.map(x=>x.status).sort()).toEqual([200,409]);
     expect((await prisma.order.findUniqueOrThrow({where:{id:order.id}})).status).toBe('DELIVERED');
     expect((await prisma.driver.findUniqueOrThrow({where:{id:winnerId}})).availability).toBe('BUSY');
-    await post(prefix+'/complete',winner.auth,{receivedAmount:1}).expect(400);
+    await post(prefix+'/complete',winner.auth,{receivedAmount:1,currencyUnit:'NEW_LIRA'}).expect(400);
     await prisma.cashCollection.update({where:{deliveryId:id},data:{currency:'USD'}});
-    await post(prefix+'/complete',winner.auth,{receivedAmount:75}).expect(409);
+    await post(prefix+'/complete',winner.auth,{receivedAmount:75,currencyUnit:'NEW_LIRA'}).expect(409);
     expect((await prisma.order.findUniqueOrThrow({where:{id:order.id}})).status).toBe('DELIVERED');
     await prisma.cashCollection.update({where:{deliveryId:id},data:{currency:'SYP'}});
-    await post(prefix+'/complete',winner.auth,{receivedAmount:75}).expect(200);
+    await post(prefix+'/complete',winner.auth,{receivedAmount:75}).expect(400);
+    await prisma.cashCollection.update({where:{deliveryId:id},data:{currencyUnit:'UNVERIFIED'}});
+    await post(prefix+'/complete',winner.auth,{receivedAmount:75,currencyUnit:'NEW_LIRA'}).expect(409);
+    await prisma.cashCollection.update({where:{deliveryId:id},data:{currencyUnit:'NEW_LIRA'}});
+    await post(prefix+'/complete',winner.auth,{receivedAmount:75,currencyUnit:'NEW_LIRA'}).expect(200);
     expect((await prisma.order.findUniqueOrThrow({where:{id:order.id}})).status).toBe('COMPLETED');
     expect((await prisma.driver.findUniqueOrThrow({where:{id:winnerId}})).availability).toBe('AVAILABLE');
     expect((await get('/driver/history',winner.auth).expect(200)).body.data.some((x:any)=>x.id===id)).toBe(true);
@@ -138,8 +152,8 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     const driver=await prisma.driver.create({data:{userId:driverUser.user.id,approvalStatus:'APPROVED',availability:'BUSY'}});
     const pharmacy=await prisma.pharmacy.create({data:{name:'Synthetic OTP test',address:'Synthetic pickup',latitude:35.5,longitude:35.7,approvalStatus:'APPROVED',operationalStatus:'OPEN'}});
     const order=await prisma.order.create({data:{customerId:customer.user.id,pharmacyId:pharmacy.id,status:'IN_DELIVERY',
-      deliveryAddress:'Synthetic destination',deliveryLatitude:35.51,deliveryLongitude:35.71,medicineSubtotal:125,deliveryFee:75,totalAmount:200,
-      payments:{create:{status:'PAID',paidAt:new Date(),idempotencyKey:'synthetic-delivery-exception',provider:'SYNTHETIC_ISOLATED_TEST',amount:200,currency:'SYP'}}}});
+      deliveryAddress:'Synthetic destination',deliveryLatitude:35.51,deliveryLongitude:35.71,medicineSubtotal:125,deliveryFee:75,totalAmount:200,currencyUnit:'NEW_LIRA',pricingCurrencyUnit:'NEW_LIRA',
+      payments:{create:{status:'PAID',paidAt:new Date(),idempotencyKey:'synthetic-delivery-exception',provider:'SYNTHETIC_ISOLATED_TEST',amount:200,currency:'SYP',currencyUnit:'NEW_LIRA'}}}});
     const delivery=await prisma.delivery.create({data:{orderId:order.id,driverId:driver.id,status:'OTP_PENDING',pickupAddress:'Synthetic pickup',pickupLatitude:35.5,pickupLongitude:35.7,
       dropoffAddress:'Synthetic destination',dropoffLatitude:35.51,dropoffLongitude:35.71}});
     const post=(path:string,auth:string,body:object={})=>request(app.getHttpServer()).post(api(path)).set('Authorization',auth).send(body);
@@ -158,12 +172,12 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     const third=(await post(issue,customer.auth).expect(200)).body.data.otp;
     await post(issue,customer.auth).expect(429);
     await post(prefix+'/otp/verify',driverUser.auth,{otp:third}).expect(200);
-    await post(prefix+'/cash-exception',driverUser.auth,{receivedAmount:25}).expect(200);
+    await post(prefix+'/cash-exception',driverUser.auth,{receivedAmount:25,currencyUnit:'NEW_LIRA'}).expect(200);
     expect((await prisma.delivery.findUniqueOrThrow({where:{id:delivery.id}})).status).toBe('EXCEPTION');
     expect((await prisma.cashCollection.findUniqueOrThrow({where:{deliveryId:delivery.id}})).status).toBe('PARTIALLY_PAID');
     expect((await prisma.order.findUniqueOrThrow({where:{id:order.id}})).status).toBe('DELIVERED');
     expect((await prisma.driver.findUniqueOrThrow({where:{id:driver.id}})).availability).toBe('BUSY');
-    await post(prefix+'/complete',driverUser.auth,{receivedAmount:75}).expect(409);
+    await post(prefix+'/complete',driverUser.auth,{receivedAmount:75,currencyUnit:'NEW_LIRA'}).expect(409);
   });
 
 });

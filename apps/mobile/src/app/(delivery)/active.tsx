@@ -1,3 +1,4 @@
+import { currencyLabel, quoteCurrencyLabel, isNewLira } from '@/services/currency';
 import { useCallback, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,8 +11,8 @@ import { ThemedView } from '@/components/themed-view';
 import { apiRequest } from '@/services/api-client';
 
 type Trip = { id: string; status: string; pickupAddress: string; dropoffAddress: string;
-  order: { id: string; deliveryFee: string; currency: string };
-  cashCollection: { expectedAmount: string; status: string } | null };
+  order: { id: string; deliveryFee: string; currency: string; currencyUnit?: string; pricingCurrencyUnit?: string };
+  cashCollection: { expectedAmount: string; status: string; currency?: string; currencyUnit?: string } | null };
 const steps: Record<string, { label: string; target: string }> = {
   DRIVER_ASSIGNED: { label: 'الانطلاق إلى الصيدلية', target: 'GOING_TO_PHARMACY' },
   GOING_TO_PHARMACY: { label: 'وصلت إلى الصيدلية', target: 'ARRIVED_AT_PHARMACY' },
@@ -73,7 +74,7 @@ export default function DeliveryActiveScreen() {
       {!trip ? <ShafaqCard><ThemedText>لا توجد رحلة توصيل نشطة</ThemedText></ShafaqCard> :
         <ShafaqCard><ThemedText style={styles.heading}>{labels[trip.status] || trip.status}</ThemedText>
           <ThemedText>من {trip.pickupAddress}</ThemedText><ThemedText>إلى {trip.dropoffAddress}</ThemedText>
-          <ThemedText>أجرة التوصيل {trip.order.deliveryFee} {trip.order.currency}</ThemedText>
+          <ThemedText>أجرة التوصيل {trip.order.deliveryFee} {quoteCurrencyLabel(trip.order.currency,trip.order.currencyUnit,trip.order.pricingCurrencyUnit)}</ThemedText>
           {['ON_THE_WAY','ARRIVING_SOON','OTP_PENDING'].includes(trip.status) && <PrimaryButton title="إرسال موقعي الحالي" disabled={busy} onPress={sendLocation}/>}
           {!['CASH_PENDING','EXCEPTION','DELIVERED','COMPLETED'].includes(trip.status) && <PrimaryButton title="تعذر إكمال التوصيل" disabled={busy} onPress={() => setConfirmation('exception')}/>}
           {steps[trip.status] && <PrimaryButton title={steps[trip.status].label} disabled={busy} onPress={() => action('status',{status:steps[trip.status].target})}/>}
@@ -84,14 +85,14 @@ export default function DeliveryActiveScreen() {
             <PrimaryButton title="تأكيد التسليم" disabled={busy || !/^\d{6}$/.test(otp)} onPress={() => action('otp/verify', {otp})}/>
           </View>}
           {trip.status === 'CASH_PENDING' && <View>
-            <ThemedText>الأجرة المستحقة {trip.cashCollection?.expectedAmount} {trip.order.currency}</ThemedText>
-            <TextInput value={cash} onChangeText={value=>{setConfirmation(null);setCash(value);}} keyboardType="decimal-pad" placeholder="المبلغ المستلم فعلياً" style={styles.input}/>
-            <PrimaryButton title="تأكيد الأجرة وإنهاء الرحلة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('complete')}/>
-            <PrimaryButton title="الإبلاغ عن أجرة غير مكتملة" disabled={busy || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('cash-exception')}/>
+            <ThemedText>الأجرة المستحقة {trip.cashCollection?.expectedAmount} {currencyLabel(trip.cashCollection?.currency,trip.cashCollection?.currencyUnit)}</ThemedText>
+            <TextInput value={cash} onChangeText={value=>{setConfirmation(null);setCash(value);}} keyboardType="decimal-pad" placeholder="المبلغ المستلم بالليرة السورية الجديدة" style={styles.input}/>
+            <PrimaryButton title="تأكيد الأجرة وإنهاء الرحلة" disabled={busy || !isNewLira(trip.cashCollection?.currency,trip.cashCollection?.currencyUnit) || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('complete')}/>
+            <PrimaryButton title="الإبلاغ عن أجرة غير مكتملة" disabled={busy || !isNewLira(trip.cashCollection?.currency,trip.cashCollection?.currencyUnit) || !cash.trim() || !Number.isFinite(Number(cash))} onPress={() => setConfirmation('cash-exception')}/>
           </View>}
           {confirmation && <View>
             <ThemedText>{confirmation === 'complete' ? 'هل تؤكد استلام الأجرة المدخلة وإغلاق الرحلة؟' : 'سيبقى الطلب غير مكتمل حتى مراجعة المشكلة، هل تؤكد الإبلاغ؟'}</ThemedText>
-            <PrimaryButton title="تأكيد العملية" disabled={busy} onPress={()=>confirmation==='exception'?action('exception',{reason:'UNABLE_TO_COMPLETE'}):action(confirmation,{receivedAmount:Number(cash)})}/>
+            <PrimaryButton title="تأكيد العملية" disabled={busy} onPress={()=>confirmation==='exception'?action('exception',{reason:'UNABLE_TO_COMPLETE'}):action(confirmation,{receivedAmount:Number(cash),currencyUnit:'NEW_LIRA'})}/>
             <PrimaryButton title="العودة دون تنفيذ" disabled={busy} onPress={()=>setConfirmation(null)}/>
           </View>}
         </ShafaqCard>}
