@@ -51,6 +51,7 @@ export default function PharmacistAccountScreen() {
           <ThemedText style={styles.body}>{member.pharmacy.operationalStatus === 'OPEN' ? 'مفتوحة لاستقبال الطلبات' : 'مغلقة أمام الطلبات الجديدة'}</ThemedText>
           {member.role === 'OWNER' && member.pharmacy.approvalStatus === 'APPROVED' && <PrimaryButton title={member.pharmacy.operationalStatus === 'OPEN' ? 'إيقاف استقبال الطلبات' : 'فتح الصيدلية لاستقبال الطلبات'} disabled={busy || loading || Boolean(error)} onPress={() => void change(member)}/>}
         </ShafaqCard>)}
+        <PrimaryButton title="التحقق المهني وترخيص الصيدلية" onPress={()=>router.push('/(pharmacist)/professional-verification')}/>
         <PrimaryButton title="تسجيل الخروج" disabled={busy} onPress={async () => { await logout(); router.replace('/'); }}/>
       </ScrollView>
     </SafeAreaView>
