@@ -1,3 +1,4 @@
+import { SupportModule } from './support/support.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { Module } from '@nestjs/common';
 
@@ -19,6 +20,7 @@ import { PaymentsModule } from './payments/payments.module.js';
   imports: [
     PrismaModule,
     CatalogModule,
+    SupportModule,
     IdentityModule,
     AddressesModule,
     PharmacyModule,

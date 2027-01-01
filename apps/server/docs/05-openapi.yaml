@@ -15,6 +15,7 @@ tags:
   - name: Health
   - name: Identity
   - name: Addresses
+  - name: Support
   - name: Catalog
   - name: Pharmacies
   - name: Orders
@@ -31,6 +32,124 @@ security:
   - bearerAuth: []
 
 paths:
+  /support/tickets:
+    get:
+      tags: [Support]
+      summary: Current customer ticket metadata page
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50}}
+      responses:
+        '200': {description: Own ticket metadata only}
+        '400': {description: Invalid pagination}
+        '401': {description: Customer session required}
+    post:
+      tags: [Support]
+      summary: Create own operational support ticket with optional own order reference
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [category, subject, description]
+              properties:
+                category: {type: string, enum: [GENERAL, ORDER, DELIVERY, PAYMENT, INCIDENT]}
+                subject: {type: string, minLength: 1, maxLength: 120}
+                description: {type: string, minLength: 1, maxLength: 2000}
+                orderId: {type: string, maxLength: 64}
+      responses:
+        '201': {description: Own support ticket opened or exact replay}
+        '400': {description: Invalid input}
+        '404': {description: Referenced order not found or not owned}
+        '409': {description: Conflicting idempotency key}
+  /support/tickets/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Support]
+      summary: Read own ticket and bounded messages
+      responses:
+        '200': {description: Own ticket detail}
+        '404': {description: Ticket absent or not owned}
+  /support/tickets/{id}/messages:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 128}}
+    post:
+      tags: [Support]
+      summary: Append customer support message with expected version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportMessageInput'
+      responses:
+        '201': {description: Current ticket detail}
+        '400': {description: Invalid input}
+        '404': {description: Ticket absent or not owned}
+        '409': {description: Stale version, closed ticket or conflicting action}
+  /admin/support/tickets:
+    get:
+      tags: [Support]
+      summary: MFA admin support metadata queue without private message bodies
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50}}
+        - {name: status, in: query, schema: {type: string, enum: [OPEN, IN_REVIEW, RESOLVED]}}
+      responses:
+        '200': {description: Metadata page}
+        '403': {description: Admin required}
+  /admin/support/tickets/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Support]
+      summary: MFA admin explicitly reads ticket conversation (audited)
+      responses:
+        '200': {description: Ticket detail, no patient or order record}
+        '404': {description: Ticket not found}
+  /admin/support/tickets/{id}/messages:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 128}}
+    post:
+      tags: [Support]
+      summary: MFA admin operational reply, no external delivery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupportMessageInput'
+      responses:
+        '201': {description: Current ticket detail}
+        '409': {description: Stale version, closed ticket or conflicting action}
+  /admin/support/tickets/{id}/status:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, maxLength: 128}}
+    post:
+      tags: [Support]
+      summary: MFA admin progresses OPEN to IN_REVIEW to RESOLVED without order or financial side effects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status, expectedVersion]
+              properties:
+                status: {type: string, enum: [IN_REVIEW, RESOLVED]}
+                expectedVersion: {type: integer, minimum: 1, maximum: 2147483646}
+      responses:
+        '201': {description: Current ticket detail}
+        '409': {description: Invalid transition, stale version or conflicting action}
   /catalog/products:
     get:
       tags: [Catalog]
@@ -3535,6 +3654,13 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
 
   schemas:
+    SupportMessageInput:
+      type: object
+      additionalProperties: false
+      required: [message, expectedVersion]
+      properties:
+        message: {type: string, minLength: 1, maxLength: 2000}
+        expectedVersion: {type: integer, minimum: 1, maximum: 2147483646}
     SuccessResponse:
       type: object
       required: [success, requestId, data]
