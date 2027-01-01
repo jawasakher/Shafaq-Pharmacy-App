@@ -305,6 +305,7 @@ model Pharmacy {
   createdAt         DateTime                  @default(now())
   updatedAt         DateTime                  @updatedAt
 
+  professionalVerifications ProfessionalVerification[]
   catalogStock PharmacyCatalogStock[]
   members             PharmacyMember[]
   orders              Order[]
@@ -962,4 +963,40 @@ model SupportMutation {
   createdAt DateTime @default(now())
 
   @@id([ticketId,actorId,idempotencyKey])
+}
+
+enum VerificationKind {
+  FACILITY
+  PROFESSIONAL
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REVOKED
+}
+
+model ProfessionalVerification {
+  id String @id @default(uuid())
+  kind VerificationKind
+  pharmacyId String
+  pharmacy Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Cascade)
+  subjectUserId String?
+  applicantId String
+  sourceReference String @db.VarChar(200)
+  sourceVersion String @db.VarChar(100)
+  expiresAt DateTime
+  status VerificationStatus @default(PENDING)
+  reviewedById String?
+  reviewedAt DateTime?
+  revokedById String?
+  revokedAt DateTime?
+  version Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([pharmacyId,kind,subjectUserId,status,expiresAt])
+  @@index([status,createdAt,id])
+  @@unique([kind,pharmacyId,sourceReference,sourceVersion])
 }

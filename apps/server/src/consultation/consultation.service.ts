@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, type ConsultationStatus } from '@prisma/client';
+import { assertSyntheticVerificationMode,requireFacilityVerification,requireProfessionalVerification } from '../verification/verification-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateConsultationDto } from './dto/create-consultation.dto.js';
 
@@ -63,6 +64,8 @@ export class ConsultationService {
         ) {
           throw new ForbiddenException('Consultation pharmacy is not eligible');
         }
+        await assertSyntheticVerificationMode(tx);
+        if(dto.pharmacyId)await requireFacilityVerification(tx,dto.pharmacyId);
         return tx.consultation.create({
           data: {
             customerId,
@@ -255,6 +258,7 @@ export class ConsultationService {
         throw new ForbiddenException(
           'Pharmacist is not eligible for this pharmacy',
         );
+      await requireProfessionalVerification(tx,pharmacyId,pharmacistId);
       const claimed = await tx.consultation.updateMany({
         where: {
           id: consultation.id,
@@ -316,7 +320,10 @@ export class ConsultationService {
       consultation.pharmacyId
     ) {
       const eligible = await this.eligiblePharmacies(tx, userId, 'PHARMACIST');
-      if (eligible.includes(consultation.pharmacyId)) return consultation;
+      if (eligible.includes(consultation.pharmacyId)) {
+        await requireProfessionalVerification(tx,consultation.pharmacyId,userId);
+        return consultation;
+      }
     }
     throw new ForbiddenException(
       'User does not have access to consultation content',
@@ -361,6 +368,8 @@ export class ConsultationService {
       );
       if (!messageStates.includes(consultation.status))
         throw new ConflictException('Consultation is not open for messages');
+      if(!consultation.pharmacyId||!consultation.pharmacistId)throw new ConflictException('Consultation professional not assigned');
+      await requireProfessionalVerification(tx,consultation.pharmacyId,consultation.pharmacistId);
       if (
         role === 'CUSTOMER' &&
         consultation.status === 'WAITING_FOR_CUSTOMER'
@@ -427,6 +436,10 @@ export class ConsultationService {
         !activeStates.includes(consultation.status)
       )
         throw new ConflictException('Invalid consultation state transition');
+      if(role==='PHARMACIST'){
+        if(!consultation.pharmacyId||!consultation.pharmacistId)throw new ConflictException('Consultation professional not assigned');
+        await requireProfessionalVerification(tx,consultation.pharmacyId,consultation.pharmacistId);
+      }
       await this.changeState(
         tx,
         consultationId,

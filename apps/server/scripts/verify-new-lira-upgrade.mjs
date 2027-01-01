@@ -53,5 +53,6 @@ try {
   assert.deepEqual((await pg.query('SELECT "medicineName","quantity","catalogProductId","catalogSnapshot" FROM "OrderItem" WHERE id=\'upgrade-item\'')).rows[0],{medicineName:'Synthetic manual request',quantity:1,catalogProductId:null,catalogSnapshot:null});
   assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "CatalogProduct"')).rows[0].count,0);
   assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "PharmacyCatalogStock"')).rows[0].count,0);
-  console.log('PASS: historical amounts, order state and manual item unchanged; no review, catalog identity or stock fabricated');
+  assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "ProfessionalVerification"')).rows[0].count,0);
+  console.log('PASS: historical amounts, order state and manual item unchanged; no review, catalog identity, stock or license verification fabricated');
 } finally { await pg.end(); }

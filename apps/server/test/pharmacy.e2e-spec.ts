@@ -11,6 +11,7 @@ import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility } from './fixtures/verified-professional.js';
 
 describe('Pharmacy API (e2e)', () => {
     let app: INestApplication<App>;
@@ -209,9 +210,9 @@ describe('Pharmacy API (e2e)', () => {
             pharmacy.id,
         );
 
+        if (pharmacy.approvalStatus === 'APPROVED') await verifyFixtureFacility(prisma, pharmacy.id, ownerUserId);
         return pharmacy;
     }
-
     // ============================================================
     // PUBLIC DISCOVERY
     // ============================================================

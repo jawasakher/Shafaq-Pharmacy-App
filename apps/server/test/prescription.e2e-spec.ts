@@ -14,6 +14,7 @@ import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { PRIVATE_STORAGE, type PrivateStoragePort } from '../src/prescription/storage/private-storage.port.js';
 
 describe('Prescription API (e2e)', () => {
@@ -173,6 +174,8 @@ describe('Prescription API (e2e)', () => {
             });
 
         createdPharmacyIds.add(pharmacy.id);
+        await verifyFixtureFacility(prisma, pharmacy.id, owner.id);
+        await verifyFixtureProfessional(prisma, pharmacy.id, pharmacist.id);
 
         const order =
             await prisma.order.create({

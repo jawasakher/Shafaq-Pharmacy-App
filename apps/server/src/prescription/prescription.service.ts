@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
+import { requireProfessionalVerification } from '../verification/verification-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ReviewPrescriptionDto } from './dto/review-prescription.dto.js';
 import {
@@ -507,7 +508,9 @@ export class PrescriptionService {
                 WHERE m.id = ${membership.id} AND m.status = 'ACTIVE' AND m.role = 'PHARMACIST'
                     AND p."approvalStatus" = 'APPROVED' FOR SHARE OF m, p`;
             if (!valid.length) throw new ForbiddenException('Not authorized to access this prescription');
+            await requireProfessionalVerification(tx,pharmacyId,actorUserId);
         }
+        if (membership && !tx) await this.prisma.$transaction(inner=>requireProfessionalVerification(inner,pharmacyId,actorUserId));
         if (!membership) {
             throw new ForbiddenException(
                 'User is not an active member of the responsible pharmacy',

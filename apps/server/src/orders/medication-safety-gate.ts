@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import { requireFacilityVerification,requireProfessionalVerification } from '../verification/verification-policy.js';
 import { requireApprovedCatalogProduct, reviewMatchesSnapshot } from '../catalog/catalog-policy.js';
 import type { Prisma } from '@prisma/client';
 
@@ -49,6 +50,7 @@ export async function requireMedicationSafety(
     if (!active) throw new ConflictException('Order has no valid active pharmacy assignment');
     const ids = availableItemIds ?? order.items.map(item => item.id);
     if (availableItemIds === undefined && ids.length === 0) throw new ConflictException('Order has no reviewed medication items');
+    await requireFacilityVerification(tx,assignment.pharmacyId);
     const reviewerIds = new Set<string>();
     let needsPrescription = order.requiresPrescription || !!order.prescription;
     for (const id of ids) {
@@ -88,6 +90,7 @@ export async function requireMedicationSafety(
               AND p."approvalStatus" = 'APPROVED'
             FOR SHARE OF m, p, u`;
         if (member.length !== 1) throw new ConflictException('Medication reviewer is no longer eligible');
+        await requireProfessionalVerification(tx,assignment.pharmacyId,reviewerId);
     }
     // Product locks in sorted order to prevent retirement racing fulfillment.
     for (const productId of [...new Set(order.items.filter(item=>ids.includes(item.id)&&item.catalogProductId).map(item=>item.catalogProductId!))].sort()) {

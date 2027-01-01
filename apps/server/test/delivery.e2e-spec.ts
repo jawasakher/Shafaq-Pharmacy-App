@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomInt } from 'node:crypto';
 import { AppModule } from '../src/app.module.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
@@ -43,6 +44,7 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     await prisma.driver.create({data:{userId:unapproved.user.id,availability:'AVAILABLE'}});
     const pharmacy=await prisma.pharmacy.create({data:{name:'Synthetic delivery test pharmacy',address:'Synthetic pickup',latitude:35.5,longitude:35.7,approvalStatus:'APPROVED',operationalStatus:'OPEN'}});
     await prisma.pharmacyMember.create({data:{userId:owner.user.id,pharmacyId:pharmacy.id,role:'OWNER',status:'ACTIVE'}});
+    await verifyFixtureFacility(prisma, pharmacy.id, owner.user.id);
     const order=await prisma.order.create({data:{customerId:customer.user.id,pharmacyId:pharmacy.id,status:'READY_FOR_PICKUP',
       deliveryAddress:'Synthetic destination',deliveryLatitude:35.51,deliveryLongitude:35.71,medicineSubtotal:125,deliveryFee:75,totalAmount:200,currencyUnit:'NEW_LIRA',pricingCurrencyUnit:'NEW_LIRA',
       payments:{create:{status:'PAID',paidAt:new Date(),idempotencyKey:'synthetic-delivery-happy',provider:'SYNTHETIC_ISOLATED_TEST',amount:200,currency:'SYP',currencyUnit:'NEW_LIRA'}},
@@ -50,6 +52,7 @@ describe('Delivery API lifecycle and permissions (isolated synthetic database)',
     // Synthetic historical dispatch fixture has an explicitly recorded pharmacy review.
     const staff=await actor('PHARMACIST');
     await prisma.pharmacyMember.create({data:{userId:staff.user.id,pharmacyId:pharmacy.id,role:'PHARMACIST',status:'ACTIVE'}});
+    await verifyFixtureProfessional(prisma, pharmacy.id, staff.user.id);
     const assigned=await prisma.pharmacyAssignment.findFirstOrThrow({where:{orderId:order.id,status:'ACTIVE'}});
     const item=await prisma.orderItem.create({data:{orderId:order.id,medicineName:'Synthetic delivery product',quantity:1,status:'AVAILABLE',unitPrice:125,totalPrice:125}});
     await prisma.orderItemSafetyReview.create({data:{orderItemId:item.id,assignmentId:assigned.id,reviewerId:staff.user.id,

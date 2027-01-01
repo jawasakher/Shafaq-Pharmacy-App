@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppModule } from '../src/app.module.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -176,6 +177,7 @@ describe('Orders API (e2e)', () => {
             });
 
         createdPharmacyIds.add(pharmacy.id);
+        if (approvalStatus === 'APPROVED') await verifyFixtureFacility(prisma, pharmacy.id);
 
         return pharmacy;
     }
@@ -192,6 +194,7 @@ describe('Orders API (e2e)', () => {
     async function addSyntheticPharmacist(pharmacyId: string) {
         const pharmacist = await createUser('PHARMACIST');
         await prisma.pharmacyMember.create({data:{pharmacyId,userId:pharmacist.id,role:'PHARMACIST',status:'ACTIVE'}});
+        await verifyFixtureProfessional(prisma, pharmacyId, pharmacist.id);
         return { pharmacist, token: await createInternalToken(pharmacist.id) };
     }
 
@@ -790,6 +793,7 @@ describe('Orders API (e2e)', () => {
                 status: 'ACTIVE',
             },
         });
+        await verifyFixtureProfessional(prisma, pharmacy.id, pharmacist.id);
 
         const createResponse = await request(
             app.getHttpServer(),
