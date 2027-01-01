@@ -1,4 +1,5 @@
 import { ConflictException } from '@nestjs/common';
+import { requireApprovedCatalogProduct, reviewMatchesSnapshot } from '../catalog/catalog-policy.js';
 import type { Prisma } from '@prisma/client';
 
 type Assignment = { id: string; pharmacyId: string };
@@ -37,7 +38,7 @@ export async function requireMedicationSafety(
         where: { id: orderId },
         select: {
             requiresPrescription: true,
-            items: { select: { id: true } },
+            items: { select: { id: true, catalogProductId:true,catalogSnapshot:true } },
             prescription: { select: { status: true, versions: {
                 orderBy: { version: 'desc' }, take: 1,
                 select: { status: true, reviewedAssignmentId: true, reviewedByUserId: true, contentSha256: true },
@@ -61,6 +62,8 @@ export async function requireMedicationSafety(
             !review.packageDescription?.trim() || !review.evidenceReference?.trim()) {
             throw new ConflictException({ code: 'MEDICATION_REVIEW_REQUIRED', message: 'Medication identity and prescription status must be verified by the assigned pharmacist' });
         }
+        const item=order.items.find(item=>item.id===id);
+        if(item?.catalogProductId && !reviewMatchesSnapshot(item.catalogSnapshot,review)) throw new ConflictException('Selected catalog identity cannot be substituted');
         reviewerIds.add(review.reviewerId);
         if (review.decision === 'PRESCRIPTION_REQUIRED') needsPrescription = true;
     }
@@ -85,5 +88,9 @@ export async function requireMedicationSafety(
               AND p."approvalStatus" = 'APPROVED'
             FOR SHARE OF m, p, u`;
         if (member.length !== 1) throw new ConflictException('Medication reviewer is no longer eligible');
+    }
+    // Product locks in sorted order to prevent retirement racing fulfillment.
+    for (const productId of [...new Set(order.items.filter(item=>ids.includes(item.id)&&item.catalogProductId).map(item=>item.catalogProductId!))].sort()) {
+        await requireApprovedCatalogProduct(tx,productId);
     }
 }

@@ -7,6 +7,7 @@ import {
     IsNumberString,
     IsString,
     Min,
+    MaxLength,
     ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -15,6 +16,12 @@ class CreateOrderItemDto {
     @IsString()
     @IsNotEmpty()
     medicineName!: string;
+
+    @IsOptional()
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(64)
+    catalogProductId?: string;
 
     @IsInt()
     @Min(1)

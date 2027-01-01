@@ -11,6 +11,7 @@ import {
 import { OrderStatus, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
+import { requireApprovedCatalogProduct, reviewMatchesSnapshot } from '../catalog/catalog-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
 import { MedicationSafetyReviewDto } from './dto/medication-safety-review.dto.js';
@@ -96,7 +97,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             deliveryAddress: typeof dto.deliveryAddress === 'string' ? dto.deliveryAddress.trim() : '',
             deliveryLatitude: dto.deliveryLatitude,
             deliveryLongitude: dto.deliveryLongitude,
-            items: dto.items.map(item => ({ medicineName: item.medicineName.trim(), quantity: item.quantity })),
+            items: dto.items.map(item => ({ medicineName: item.medicineName.trim(), quantity: item.quantity, ...(item.catalogProductId !== undefined ? {catalogProductId:item.catalogProductId} : {}) })),
             requiresPrescription: dto.requiresPrescription === true,
         };
         if (typeof payload.pharmacyId !== 'string' || !payload.pharmacyId.trim() || !payload.deliveryAddress ||
@@ -134,6 +135,17 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             if (!pharmacy) throw new NotFoundException('Pharmacy not found');
             if (pharmacy.approvalStatus !== 'APPROVED') throw new BadRequestException('Pharmacy is not approved');
             if (pharmacy.operationalStatus !== 'OPEN') throw new BadRequestException('Pharmacy is currently closed');
+            const productSnapshots = new Map<string,Awaited<ReturnType<typeof requireApprovedCatalogProduct>>>();
+            for (const id of [...new Set(payload.items.flatMap(i=>i.catalogProductId === undefined ? [] : [i.catalogProductId]))].sort()) {
+                if (typeof id !== 'string' || !id.trim() || id.length>64) throw new BadRequestException('Invalid catalog identity');
+                productSnapshots.set(id,await requireApprovedCatalogProduct(tx,id));
+            }
+            const orderItems=payload.items.map(item=>{
+                if(item.catalogProductId===undefined)return item;
+                const snapshot=productSnapshots.get(item.catalogProductId);
+                if(!snapshot||item.medicineName!==snapshot.tradeName)throw new BadRequestException('Catalog identity does not match selected name');
+                return {...item,catalogSnapshot:snapshot};
+            });
             const order = await tx.order.create({
                 data: {
                     customerId, idempotencyKey, requestFingerprint: fingerprint,
@@ -144,7 +156,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                     deliveryLatitude: payload.deliveryLatitude,
                     deliveryLongitude: payload.deliveryLongitude,
                     requiresPrescription: payload.requiresPrescription,
-                    items: { create: payload.items },
+                    items: { create: orderItems },
                     assignments: { create: { pharmacyId: payload.pharmacyId, status: 'OFFERED' } },
                 },
                 select: { id: true },
@@ -602,7 +614,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             select: {
                 id: true, orderId: true, status: true,
                 order: { select: { id: true, status: true, currency: true, currencyUnit: true, items: { select: {
-                    id: true, medicineName: true, quantity: true, status: true, unitPrice: true,
+                    id: true, medicineName: true, quantity: true, status: true, unitPrice: true, catalogProductId:true,catalogSnapshot:true,
                     safetyReviews: { orderBy: { revision: 'desc' }, select: safetyReviewSelect },
                 } } } },
             },
@@ -796,11 +808,16 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         return this.prisma.$transaction(async tx => {
             await this.lockOrder(tx, orderId);
             const order = await tx.order.findUnique({ where: { id: orderId }, select: { status: true, customerId: true, requiresPrescription: true } });
-            if (!order || !await tx.orderItem.findFirst({ where: { id: itemId, orderId }, select: { id: true } })) throw new NotFoundException('Order item not found');
+            const item=await tx.orderItem.findFirst({where:{id:itemId,orderId},select:{id:true,catalogProductId:true,catalogSnapshot:true}});
+            if (!order || !item) throw new NotFoundException('Order item not found');
             if (order.status !== 'PHARMACY_REVIEWING') throw new ConflictException('Medication review is unavailable');
             const assignment = await this.getActiveAssignment(tx, orderId);
             const member = await this.requireActivePharmacyMembership(tx, assignment.pharmacyId, actorUserId);
             if (member.role !== 'PHARMACIST') throw new BadRequestException('Only the responsible pharmacist may review medication safety');
+            if (verified && item.catalogProductId) {
+                await requireApprovedCatalogProduct(tx,item.catalogProductId);
+                if(!reviewMatchesSnapshot(item.catalogSnapshot,evidence)) throw new ConflictException('Selected catalog identity cannot be substituted');
+            }
             if (await tx.pharmacyAssignment.findFirst({ where: { orderId, status: 'OFFERED' }, select: { id: true } })) throw new ConflictException('Order has a pending pharmacy transfer');
             const previous = await tx.orderItemSafetyReview.findFirst({ where: { orderItemId: itemId, assignmentId: assignment.id }, orderBy: { revision: 'desc' }, select: { revision: true } });
             if ((previous?.revision ?? 0) !== dto.expectedRevision) throw new ConflictException('Medication review changed; reload before deciding');
