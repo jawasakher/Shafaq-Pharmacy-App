@@ -1,10 +1,11 @@
+import type { CatalogSnapshot } from './catalog-contract';
 import { apiRequest } from './api-client';
 
 export type Order = {
   id: string;
   status: string;
   pharmacy?: { id: string; name: string };
-  items: { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; totalPrice: string | null; medicationSafety?: {decision:string;productName?:string|null;strength?:string|null;dosageForm?:string|null;packageDescription?:string|null} }[];
+  items: { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; totalPrice: string | null; catalogSnapshot?: CatalogSnapshot | null; medicationSafety?: {decision:string;productName?:string|null;strength?:string|null;dosageForm?:string|null;packageDescription?:string|null} }[];
   assignments?: { id: string; status: string; pharmacy?: { id: string; name: string } }[];
   requiresPrescription?: boolean;
   prescription?: { status: string } | null;

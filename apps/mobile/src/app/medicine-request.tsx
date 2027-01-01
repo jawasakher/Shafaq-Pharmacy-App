@@ -1,5 +1,8 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { APP_ENVIRONMENT } from '@/services/api';
+import { listCatalogProducts } from '@/services/catalog';
+import { availabilityLabels, productLabel, selectedCatalogProduct, type CatalogProduct, type CatalogPage } from '@/services/catalog-contract';
 import {
     Pressable,
     ScrollView,
@@ -16,22 +19,53 @@ import { ThemedView } from '@/components/themed-view';
 export default function MedicineRequestScreen() {
     const [medicine, setMedicine] = useState('');
     const draft = useOrderDraft();
-    const { medicines, setMedicines } = draft;
+    const { medicines } = draft;
+    const [results, setResults] = useState<CatalogPage<CatalogProduct> | null>(null);
+    const [searchError, setSearchError] = useState('');
+    const [searching, setSearching] = useState(false);
+    const [query, setQuery] = useState('');
+    const request = useRef<AbortController | null>(null);
+    const generation = useRef(0);
+    const locked = Boolean(draft.submission || draft.isRestoring || draft.restoreFailed);
+    useEffect(() => () => { generation.current++; request.current?.abort(); }, []);
+    const search = async (value = medicine, page = 1) => {
+        if (locked || APP_ENVIRONMENT !== 'test') return;
+        const current = ++generation.current;
+        request.current?.abort();
+        const controller = new AbortController(); request.current = controller;
+        const trimmed = value.trim();
+        setQuery(trimmed); setSearching(true); setSearchError(''); setResults(null);
+        try {
+            const response = await listCatalogProducts(trimmed, page, draft.pharmacy?.id, controller.signal);
+            if (current === generation.current) setResults(response);
+        } catch {
+            if (current === generation.current && !controller.signal.aborted) setSearchError('تعذر الوصول إلى الكتالوج يمكنك كتابة طلب يدوي لمراجعته من الصيدلي');
+        } finally { if (current === generation.current) setSearching(false); }
+    };
+    const changeSearch = (value: string) => {
+        generation.current++; request.current?.abort(); setSearching(false); setResults(null); setSearchError(''); setMedicine(value);
+    };
+    const chooseProduct = (product: CatalogProduct) => {
+        if (locked) return;
+        const selected = selectedCatalogProduct(product);
+        draft.addMedicine(selected.name, selected);
+        changeSearch('');
+    };
 
     const addMedicine = () => {
         const value = medicine.trim();
 
-        if (!value) {
+        if (!value || locked) {
             return;
         }
 
-        setMedicines((current) => [...current, value]);
-        setMedicine('');
+        draft.addMedicine(value);
+        changeSearch('');
     };
 
     const handleContinue = () => {
         if (!medicines.length) return;
-        if (draft.isRestoring) return;
+        if (locked) return;
         router.push('/prescription');
     };
 
@@ -53,7 +87,7 @@ export default function MedicineRequestScreen() {
                         </ThemedText>
 
                         <ThemedText style={styles.subtitle}>
-                            اكتب أسماء الأدوية التي ترغب بطلبها
+                            {APP_ENVIRONMENT === 'test' ? 'ابحث في الكتالوج أو اكتب طلباً يدوياً يراجعه الصيدلي' : 'اكتب طلباً يدوياً يراجعه الصيدلي'}
                         </ThemedText>
                     </View>
 
@@ -65,23 +99,45 @@ export default function MedicineRequestScreen() {
                     </Pressable>}
 
                     <View style={styles.inputCard}>
+                        {APP_ENVIRONMENT === 'test' ? <ThemedText style={styles.resultText}>بيئة اختبار بمنتجات اصطناعية لا تمثل أدوية أو مخزوناً حقيقياً</ThemedText> : <ThemedText style={styles.resultText}>الكتالوج قيد التحقق الرسمي يمكنك كتابة طلب يدوي</ThemedText>}
                         <ThemedText style={styles.inputLabel}>
                             اسم الدواء
                         </ThemedText>
 
                         <TextInput
                             value={medicine}
-                            onChangeText={setMedicine}
+                            onChangeText={changeSearch}
+                            editable={!locked}
+                            maxLength={160}
                             placeholder="اكتب اسم الدواء"
                             placeholderTextColor="#9BBBC1"
                             style={styles.input}
                             textAlign="right"
-                            returnKeyType="done"
-                            onSubmitEditing={addMedicine}
+                            returnKeyType={APP_ENVIRONMENT === 'test' ? 'search' : 'done'}
+                            onSubmitEditing={() => APP_ENVIRONMENT === 'test' ? void search() : addMedicine()}
                         />
 
+                        {APP_ENVIRONMENT === 'test' && <Pressable
+                            onPress={() => void search()}
+                            disabled={locked || searching}
+                            style={styles.addButton}
+                        ><ThemedText style={styles.addButtonText}>{searching ? 'جارٍ البحث…' : 'بحث في الكتالوج'}</ThemedText></Pressable>}
+                        {!!searchError && <ThemedText accessibilityRole="alert" style={styles.resultText}>{searchError}</ThemedText>}
+                        {results && <View style={styles.results}>
+                            <ThemedText style={styles.resultText}>التوفر إفادة من الصيدلية وليس حجزاً أو ضماناً للصرف يلزم تأكيد الصيدلية وعرض السعر</ThemedText>
+                            {!results.items.length && <ThemedText style={styles.resultText}>لم تظهر منتجات معتمدة مطابقة يمكنك المتابعة بطلب يدوي</ThemedText>}
+                            {results.items.map(product => <Pressable key={product.id} accessibilityRole="button" disabled={locked} onPress={() => chooseProduct(product)} style={styles.resultCard}>
+                                <ThemedText style={styles.inputLabel}>{productLabel(product)}</ThemedText>
+                                <ThemedText style={styles.resultText}>{availabilityLabels[product.availability] ?? availabilityLabels.UNKNOWN}</ThemedText>
+                                {product.availabilityUpdatedAt && <ThemedText style={styles.resultText}>آخر إفادة {new Date(product.availabilityUpdatedAt).toLocaleString('ar')}</ThemedText>}
+                                <ThemedText style={styles.addButtonText}>اختيار المنتج المحدد</ThemedText>
+                            </Pressable>)}
+                            {results.page > 1 && <Pressable onPress={() => void search(query, results.page - 1)} style={styles.addButton}><ThemedText style={styles.addButtonText}>الصفحة السابقة</ThemedText></Pressable>}
+                            {results.page * results.limit < results.total && <Pressable onPress={() => void search(query, results.page + 1)} style={styles.addButton}><ThemedText style={styles.addButtonText}>الصفحة التالية</ThemedText></Pressable>}
+                        </View>}
                         <Pressable
                             onPress={addMedicine}
+                            disabled={locked}
                             hitSlop={8}
                             android_ripple={{ color: '#BDE8EF' }}
                             style={({ pressed }) => [
@@ -90,7 +146,7 @@ export default function MedicineRequestScreen() {
                             ]}
                         >
                             <ThemedText style={styles.addButtonText}>
-                                + إضافة دواء
+                                + إضافة طلب يدوي
                             </ThemedText>
                         </Pressable>
                     </View>
@@ -133,7 +189,9 @@ export default function MedicineRequestScreen() {
 
                                         <ThemedText style={styles.medicineName}>
                                             {item}
+                                            {draft.catalogSelections?.[index] ? '\nمنتج محدد من الكتالوج' : '\nطلب يدوي يخضع للمراجعة'}
                                         </ThemedText>
+                                        <Pressable accessibilityRole="button" accessibilityLabel="إزالة العنصر" disabled={locked} onPress={() => draft.removeMedicine(index)}><ThemedText style={styles.addButtonText}>إزالة</ThemedText></Pressable>
                                     </View>
                                 ))}
                             </View>
@@ -333,6 +391,9 @@ const styles = StyleSheet.create({
         color: '#45B8CC',
     },
 
+    results: { gap: 8, marginTop: 12 },
+    resultCard: { padding: 12, borderRadius: 14, borderWidth: 1, borderColor: '#BDE8EF', backgroundColor: '#F1FBFD' },
+    resultText: { textAlign: 'right', color: '#527F8C', fontSize: 13, marginTop: 6, marginBottom: 6 },
     medicineName: {
         flex: 1,
         fontSize: 15,

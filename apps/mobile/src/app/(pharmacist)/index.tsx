@@ -1,3 +1,4 @@
+import { productLabel, type CatalogSnapshot } from '@/services/catalog-contract';
 import { quoteCurrencyLabel, isNewLira } from '@/services/currency';
 import { useCallback, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
@@ -21,7 +22,7 @@ const safetyLabels: Record<SafetyDecision, string> = {
   PRESCRIPTION_REQUIRED: 'يتطلب وصفة طبية', NOT_PERMITTED: 'غير مسموح ضمن الخدمة',
 };
 const canPrice = (item: Item) => ['NON_PRESCRIPTION', 'PRESCRIPTION_REQUIRED'].includes(item.medicationSafety?.decision ?? '');
-type Item = { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; medicationSafety?: SafetyReview };
+type Item = { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; catalogSnapshot?: CatalogSnapshot | null; medicationSafety?: SafetyReview };
 type Assignment = { id: string; orderId: string; status: 'OFFERED' | 'ACTIVE'; order: { id: string; status: string; items: Item[]; totalAmount?: string | null; currency?: string; currencyUnit?: string; pricingCurrencyUnit?: string; deliveries?: { id: string; status: string }[]; } };
 type QueueResponse = { success: boolean; data: { items: Assignment[] } };
 type QuoteEntry = { available: boolean; price: string };
@@ -97,9 +98,9 @@ export default function PharmacistDashboardScreen() {
 
   const reviewKey = (assignment: Assignment,item: Item) => `${assignment.id}:${item.id}:${item.medicationSafety?.revision ?? 0}`;
   const safetyDraft = (assignment: Assignment,item: Item): SafetyDraft => reviews[reviewKey(assignment,item)] ?? {
-    decision: 'UNVERIFIED', productName: item.medicationSafety?.productName ?? '',
-    strength: item.medicationSafety?.strength ?? '', dosageForm: item.medicationSafety?.dosageForm ?? '',
-    packageDescription: item.medicationSafety?.packageDescription ?? '', evidenceReference: '',
+    decision: 'UNVERIFIED', productName: item.catalogSnapshot?.tradeName ?? item.medicationSafety?.productName ?? '',
+    strength: item.catalogSnapshot?.strength ?? item.medicationSafety?.strength ?? '', dosageForm: item.catalogSnapshot?.dosageForm ?? item.medicationSafety?.dosageForm ?? '',
+    packageDescription: item.catalogSnapshot?.packageDescription ?? item.medicationSafety?.packageDescription ?? '', evidenceReference: '',
   };
   const changeSafety = (assignment: Assignment,item: Item, changes: Partial<SafetyDraft>) => setReviews(prev => ({
     ...prev, [reviewKey(assignment,item)]: { ...(prev[reviewKey(assignment,item)] ?? safetyDraft(assignment,item)), ...changes },
@@ -181,7 +182,7 @@ export default function PharmacistDashboardScreen() {
           {!loading && !error && offers.length === 0 && <ThemedText style={styles.subtitle}>لا توجد طلبات واردة حالياً</ThemedText>}
           {offers.map(offer => <ShafaqCard key={offer.id} variant="elevated" style={styles.orderCard}>
             <ThemedText style={styles.orderId}>طلب #{offer.orderId.slice(0, 8)}</ThemedText>
-            {offer.order.items.map(item => <ThemedText key={item.id} style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>)}
+            {offer.order.items.map(item => <ThemedText key={item.id} style={styles.item}>{item.catalogSnapshot ? productLabel(item.catalogSnapshot) : item.medicineName} × {item.quantity}</ThemedText>)}
             <PrimaryButton title="قبول الطلب" onPress={() => { void accept(offer); }} disabled={busy || loading} />
           </ShafaqCard>)}
           <ThemedText style={styles.heading}>المراجعة والتسعير</ThemedText>
@@ -189,11 +190,12 @@ export default function PharmacistDashboardScreen() {
           {reviewing.map(assignment => <ShafaqCard key={assignment.id} variant="elevated" style={styles.orderCard}>
             <ThemedText style={styles.orderId}>طلب #{assignment.orderId.slice(0, 8)}</ThemedText>
             {assignment.order.items.map(item => <View key={item.id} style={styles.quoteItem}>
-              <ThemedText style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>
+              <ThemedText style={styles.item}>{item.catalogSnapshot ? productLabel(item.catalogSnapshot) : item.medicineName} × {item.quantity}</ThemedText>
               <ThemedText style={styles.item}>المراجعة الدوائية: {safetyLabels[item.medicationSafety?.decision ?? 'UNVERIFIED']}</ThemedText>
               {item.medicationSafety?.productName ? <ThemedText style={styles.item}>{item.medicationSafety.productName} · {item.medicationSafety.strength} · {item.medicationSafety.dosageForm} · {item.medicationSafety.packageDescription}</ThemedText> : null}
               {role === 'PHARMACIST' && <View style={styles.reviewBox}>
-                <ThemedText style={styles.item}>حدد المنتج بعد الرجوع إلى مرجع دوائي رسمي معتمد لا تعتمد على الاسم الذي كتبه العميل وحده</ThemedText>
+                <ThemedText style={styles.item}>{item.catalogSnapshot ? 'هوية المنتج المحدد من الكتالوج ثابتة ولا يجوز استبداله يجب التحقق المستقل من وصفته وتصنيفه' : 'حدد المنتج بعد الرجوع إلى مرجع دوائي رسمي معتمد لا تعتمد على الاسم الذي كتبه العميل وحده'}</ThemedText>
+                {item.catalogSnapshot && <ThemedText style={styles.item}>مرجع هوية الكتالوج {item.catalogSnapshot.sourceReference} · {item.catalogSnapshot.sourceVersion}</ThemedText>}
                 {(Object.keys(safetyLabels) as SafetyDecision[]).map(decision => <Pressable key={decision} accessibilityRole="radio"
                   accessibilityState={{ checked: safetyDraft(assignment,item).decision === decision, disabled: busy }} disabled={busy}
                   onPress={() => changeSafety(assignment,item,{decision})} style={styles.toggle}>
@@ -201,7 +203,7 @@ export default function PharmacistDashboardScreen() {
                 </Pressable>)}
                 {(['NON_PRESCRIPTION','PRESCRIPTION_REQUIRED'].includes(safetyDraft(assignment,item).decision)) &&
                   ([['productName','اسم المنتج المؤكد',200],['strength','التركيز أو بيان عدم انطباقه',100],['dosageForm','الشكل الصيدلاني',100],['packageDescription','العبوة',100],['evidenceReference','مرجع التصنيف المعتمد دون بيانات مرضى',500]] as const).map(([field,label,maxLength]) =>
-                    <TextInput key={field} accessibilityLabel={label} placeholder={label} textAlign="right" maxLength={maxLength} editable={!busy}
+                    <TextInput key={field} accessibilityLabel={label} placeholder={label} textAlign="right" maxLength={maxLength} editable={!busy && (!item.catalogSnapshot || field === 'evidenceReference')}
                       value={safetyDraft(assignment,item)[field]} onChangeText={value=>changeSafety(assignment,item,{[field]:value})} style={styles.input}/>)}
                 <PrimaryButton title="تسجيل قرار المراجعة الدوائية" disabled={busy || loading} onPress={() => void saveSafety(assignment,item)}/>
               </View>}
@@ -226,7 +228,7 @@ export default function PharmacistDashboardScreen() {
               <ThemedText style={styles.orderId}>طلب #{assignment.orderId.slice(0,8)}</ThemedText>
               <ThemedText style={styles.item}>{orderStatusLabel(status)}</ThemedText>
               {assignment.order.items.map(item => <View key={item.id}>
-                <ThemedText style={styles.item}>{item.medicineName} × {item.quantity}</ThemedText>
+                <ThemedText style={styles.item}>{item.catalogSnapshot ? productLabel(item.catalogSnapshot) : item.medicineName} × {item.quantity}</ThemedText>
                 {item.medicationSafety?.productName ? <ThemedText style={styles.item}>المنتج الذي راجعه الصيدلي: {item.medicationSafety.productName} · {item.medicationSafety.strength} · {item.medicationSafety.dosageForm} · {item.medicationSafety.packageDescription}</ThemedText> : <ThemedText style={styles.error}>لا يوجد تحقق دوائي مثبت</ThemedText>}
               </View>)}
               {assignment.order.totalAmount != null && <ThemedText style={styles.item}>الإجمالي {assignment.order.totalAmount} {quoteCurrencyLabel(assignment.order.currency,assignment.order.currencyUnit,assignment.order.pricingCurrencyUnit)}</ThemedText>}

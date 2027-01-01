@@ -1,3 +1,4 @@
+import { productLabel } from '@/services/catalog-contract';
 import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
@@ -60,7 +61,7 @@ export default function OrderTrackingScreen() {
           <ThemedText style={styles.body}>رقم الطلب {order.id}</ThemedText>
           <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
           {order.items.map(item => <View key={item.id}>
-            <ThemedText style={styles.body}>{item.medicineName} × {item.quantity}{item.totalPrice != null ? ` • ${item.totalPrice} ${quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}` : ''}</ThemedText>
+            <ThemedText style={styles.body}>{item.catalogSnapshot ? productLabel(item.catalogSnapshot) : item.medicineName} × {item.quantity}{item.totalPrice != null ? ` • ${item.totalPrice} ${quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}` : ''}</ThemedText>
             {item.medicationSafety?.productName ? <ThemedText style={styles.body}>المنتج الذي راجعه الصيدلي: {item.medicationSafety.productName} · {item.medicationSafety.strength} · {item.medicationSafety.dosageForm} · {item.medicationSafety.packageDescription}</ThemedText> : <ThemedText style={styles.body}>بانتظار التحقق من الدواء</ThemedText>}
             {item.medicationSafety?.decision === 'NOT_PERMITTED' && <ThemedText style={styles.error}>لا يمكن صرف هذا الصنف ضمن الخدمة</ThemedText>}
           </View>)}
