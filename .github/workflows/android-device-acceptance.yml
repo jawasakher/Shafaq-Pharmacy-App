@@ -105,19 +105,21 @@ jobs:
           grep -F 'android:networkSecurityConfig' acceptance-manifest.txt
           if grep -F 'expo.modules.updates.EXPO_UPDATE_URL' acceptance-manifest.txt; then exit 1; fi
           echo "Verified manifest isolation"
-          "$toolsdir/aapt" dump xmltree "$apk" res/xml/acceptance_network_security.xml > acceptance-network.txt
+          # Resolve the manifest's actual compiled network resource ID through
+          # the APK resource table; optimized AAPT filenames are not source paths.
+          python3 ../../.github/scripts/verify-acceptance-apk.py "$apk" > acceptance-packed-evidence.json
+          cat acceptance-packed-evidence.json
+          network_path="$(python3 -c "import json; print(json.load(open('acceptance-packed-evidence.json'))['networkResourcePath'])")"
+          "$toolsdir/aapt" dump xmltree "$apk" "$network_path" > acceptance-network.txt
           grep -F '127.0.0.1' acceptance-network.txt
-          "$toolsdir/aapt" dump badging "$apk" | grep -F "native-code: 'arm64-v8a'"
-          unzip -l "$apk" | grep -F 'assets/index.android.bundle'
-          unzip -p "$apk" assets/index.android.bundle > acceptance-bundle.bin
-          LC_ALL=C grep -aFq 'http://127.0.0.1:18300/api/v1' acceptance-bundle.bin
           echo "Verified ARM64, embedded test bundle, and loopback URL"
           mkdir -p acceptance-output
           cp "$apk" acceptance-output/Shafaq-RC-Test-arm64.apk
-          cp acceptance-signature.txt acceptance-manifest.txt acceptance-network.txt acceptance-output/
+          cp acceptance-signature.txt acceptance-manifest.txt acceptance-network.txt acceptance-packed-evidence.json acceptance-output/
           git rev-parse HEAD > acceptance-output/SOURCE-COMMIT.txt
           cd acceptance-output
           sha256sum Shafaq-RC-Test-arm64.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Shafaq-Unified-RC-Android-Test
