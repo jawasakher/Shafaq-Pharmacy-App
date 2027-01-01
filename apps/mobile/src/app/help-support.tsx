@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-    Alert,
     ScrollView,
     StyleSheet,
     Text,
@@ -8,6 +7,7 @@ import {
     View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { SupportPanel } from '@/components/support/support-panel';
 
 const faqs = [
     {
@@ -49,13 +49,6 @@ export default function HelpSupportScreen() {
         setOpenId((current) => (current === id ? null : id));
     };
 
-    const handleContactSupport = () => {
-        Alert.alert(
-            'دعم شَفَق',
-            'سيتم توفير التواصل مع دعم شَفَق قريبًا',
-        );
-    };
-
     return (
         <View style={styles.container}>
             <ScrollView
@@ -80,7 +73,9 @@ export default function HelpSupportScreen() {
                     </View>
                 </View>
 
-                <View style={styles.welcomeCard}>
+                <SupportPanel/>
+
+                <View style={[styles.welcomeCard,{marginTop:28}]}>
                     <View style={styles.iconCircle}>
                         <Text style={styles.icon}>؟</Text>
                     </View>
@@ -134,26 +129,6 @@ export default function HelpSupportScreen() {
                             </TouchableOpacity>
                         );
                     })}
-                </View>
-
-                <View style={styles.contactCard}>
-                    <Text style={styles.contactTitle}>
-                        تحتاج إلى مساعدة إضافية
-                    </Text>
-
-                    <Text style={styles.contactDescription}>
-                        يمكنك التواصل مع دعم شَفَق عند وجود مشكلة أو استفسار يحتاج إلى مساعدة
-                    </Text>
-
-                    <TouchableOpacity
-                        style={styles.contactButton}
-                        onPress={handleContactSupport}
-                        activeOpacity={0.85}
-                    >
-                        <Text style={styles.contactButtonText}>
-                            التواصل مع الدعم
-                        </Text>
-                    </TouchableOpacity>
                 </View>
 
                 <View style={styles.infoCard}>
