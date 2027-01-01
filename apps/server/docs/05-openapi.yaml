@@ -15,6 +15,7 @@ tags:
   - name: Health
   - name: Identity
   - name: Addresses
+  - name: Catalog
   - name: Pharmacies
   - name: Orders
   - name: Pharmacy Assignments
@@ -30,6 +31,126 @@ security:
   - bearerAuth: []
 
 paths:
+  /catalog/products:
+    get:
+      tags: [Catalog]
+      security: []
+      summary: Search synthetic approved products and reported availability (test only)
+      description: See 16-catalog-inventory.md for response fields, publication and freshness policy. Outside marked test runtime this returns an empty page.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50}}
+        - {name: pharmacyId, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Public identity and pharmacy-reported availability page, never private stock counts}
+        '400': {description: Invalid page or search}
+    post:
+      tags: [Catalog]
+      summary: Create synthetic product draft (MFA admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [genericName, tradeName, strength, dosageForm, packageDescription, sourceReference, sourceVersion]
+              properties:
+                genericName: {type: string, maxLength: 200}
+                tradeName: {type: string, maxLength: 200}
+                strength: {type: string, maxLength: 100}
+                dosageForm: {type: string, maxLength: 100}
+                packageDescription: {type: string, maxLength: 100}
+                barcode: {type: string, pattern: '^[0-9]{8,14}$'}
+                sourceReference: {type: string, pattern: '^SYNTHETIC:', maxLength: 500}
+                sourceVersion: {type: string, maxLength: 100}
+      responses:
+        '201': {description: Draft created}
+        '403': {description: Unauthorized role}
+        '409': {description: Duplicate identity or barcode}
+        '503': {description: Catalog disabled}
+  /catalog/products/{productId}/review:
+    parameters:
+      - {name: productId, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Catalog]
+      summary: Independent synthetic identity attestation by active pharmacist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pharmacyId]
+              properties:
+                pharmacyId: {type: string}
+      responses:
+        '201': {description: Reviewed}
+        '403': {description: Ineligible professional}
+        '409': {description: Invalid lifecycle}
+        '503': {description: Catalog disabled}
+  /catalog/products/{productId}/approve:
+    parameters:
+      - {name: productId, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Catalog]
+      summary: MFA admin synthetic-only approval following independent review
+      responses:
+        '201': {description: Approved}
+        '403': {description: Unauthorized}
+        '409': {description: Invalid lifecycle}
+        '503': {description: Catalog disabled}
+  /catalog/products/{productId}/retire:
+    parameters:
+      - {name: productId, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Catalog]
+      summary: MFA admin retirement without deleting historical identity
+      responses:
+        '201': {description: Retired}
+        '403': {description: Unauthorized}
+        '409': {description: Invalid lifecycle}
+        '503': {description: Catalog disabled}
+  /catalog/pharmacies/{pharmacyId}/stock:
+    parameters:
+      - {name: pharmacyId, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Catalog]
+      summary: Private scoped stock page for active pharmacy members
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50}}
+      responses:
+        '200': {description: Product page with quantity, version, updatedAt and stale indicator}
+        '403': {description: Ineligible membership}
+        '503': {description: Catalog disabled}
+  /catalog/pharmacies/{pharmacyId}/stock/{productId}:
+    parameters:
+      - {name: pharmacyId, in: path, required: true, schema: {type: string}}
+      - {name: productId, in: path, required: true, schema: {type: string}}
+    put:
+      tags: [Catalog]
+      summary: Update reported stock with optimistic concurrency (not a reservation)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [availability, quantity, expectedVersion]
+              properties:
+                availability: {type: string, enum: [AVAILABLE, OUT_OF_STOCK, UNKNOWN]}
+                quantity: {type: [integer, 'null'], minimum: 0, maximum: 2147483647}
+                expectedVersion: {type: integer, minimum: 0, maximum: 2147483646}
+      responses:
+        '200': {description: Updated private report}
+        '400': {description: Invalid quantity or version}
+        '403': {description: Ineligible membership}
+        '409': {description: Changed version or unavailable product}
+        '503': {description: Catalog disabled}
   /:
     servers:
       - url: /
@@ -3650,6 +3771,10 @@ components:
       type: object
       required: [medicineName, quantity]
       properties:
+        catalogProductId:
+          type: string
+          maxLength: 64
+          description: Optional synthetic catalog identity; medicineName must match exact tradeName and immutable snapshot is stored. Not available in production.
         medicineName:
           type: string
           minLength: 1

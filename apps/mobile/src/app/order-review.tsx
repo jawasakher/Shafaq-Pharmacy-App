@@ -9,6 +9,7 @@ import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 
 import { useOrderDraft } from '@/lib/order-draft';
+import { buildOrderItems } from '@/services/catalog-contract';
 import { ApiError, apiRequest } from '@/services/api-client';
 
 export default function OrderReviewScreen() {
@@ -17,7 +18,7 @@ export default function OrderReviewScreen() {
         latitude?: string;
         longitude?: string;
     }>();
-    const { medicines, pharmacy, prescriptionAsset, submission, reserveSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, restoreFailed, prescriptionExpected, location, resolveSubmission, persistenceError } = useOrderDraft();
+    const { medicines, catalogSelections, pharmacy, prescriptionAsset, submission, reserveSubmission, deliveryAddress: address, setDeliveryAddress: setAddress, isRestoring, restoreFailed, prescriptionExpected, location, resolveSubmission, persistenceError } = useOrderDraft();
     const latitude = location?.latitude; const longitude = location?.longitude;
     const [error, setError] = useState('');
     const [sending, setSending] = useState(false);
@@ -41,7 +42,7 @@ export default function OrderReviewScreen() {
                 deliveryAddress: address.trim(),
                 deliveryLatitude: latitude,
                 deliveryLongitude: longitude,
-                items: medicines.map((medicineName) => ({ medicineName, quantity: 1 })),
+                items: buildOrderItems(medicines, catalogSelections),
                 requiresPrescription: Boolean(prescriptionExpected || prescriptionAsset),
             });
             // Keep the key for an identical uncertain submission across retries. The

@@ -1,11 +1,12 @@
 import { releasePrescriptionPickerCache, type PrescriptionAsset } from '@/services/prescriptions';
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { validateCatalogSelections, type DraftCatalogSelection } from '@/services/catalog-contract';
 import { readAccountRecord, writeAccountRecord } from './account-storage';
 
 export type OrderPharmacy = { id: string; name: string; address: string; operationalStatus: string };
 export type DraftSubmission = { key: string; payloadHash: string };
 export type DraftLocation = { latitude: string; longitude: string };
-type Snapshot = { medicines: string[]; pharmacy?: OrderPharmacy; prescriptionExpected: boolean; deliveryAddress: string; location?: DraftLocation; submission?: DraftSubmission };
+type Snapshot = { medicines: string[]; catalogSelections?: (DraftCatalogSelection | null)[]; pharmacy?: OrderPharmacy; prescriptionExpected: boolean; deliveryAddress: string; location?: DraftLocation; submission?: DraftSubmission };
 const empty = (): Snapshot => ({ medicines: [], deliveryAddress: '', prescriptionExpected: false });
 
 function useDraftState(userId: string | undefined) {
@@ -25,7 +26,7 @@ function useDraftState(userId: string | undefined) {
         void readAccountRecord<Snapshot>('draft', userId).then(saved => {
             if (!active) return;
             if (saved) {
-                if (!Array.isArray(saved.medicines) || !saved.medicines.every(item=>typeof item==='string') || typeof saved.deliveryAddress !== 'string' || typeof saved.prescriptionExpected !== 'boolean' || (saved.submission && (!/^[A-Za-z0-9._:-]{1,128}$/.test(saved.submission.key) || !/^[a-f0-9]{64}$/i.test(saved.submission.payloadHash)))) {
+                if (!Array.isArray(saved.medicines) || !saved.medicines.every(item=>typeof item==='string') || !validateCatalogSelections(saved.medicines, saved.catalogSelections) || typeof saved.deliveryAddress !== 'string' || typeof saved.prescriptionExpected !== 'boolean' || (saved.submission && (!/^[A-Za-z0-9._:-]{1,128}$/.test(saved.submission.key) || !/^[a-f0-9]{64}$/i.test(saved.submission.payloadHash)))) {
                     setRestoreFailed(true);setPersistenceError(true);return;
                 }
                 current.current = { ...empty(), ...saved };
@@ -47,7 +48,16 @@ function useDraftState(userId: string | undefined) {
         setSnapshot(current.current);
         void persist(current.current).catch(() => undefined);
     }
-    function setMedicines(value: string[] | ((prev:string[])=>string[])) { change({medicines: typeof value === 'function' ? value(current.current.medicines) : value}); }
+    function addMedicine(name: string, selected: DraftCatalogSelection | null = null) {
+        if (current.current.submission || (selected && selected.name !== name)) return;
+        const medicines = current.current.medicines;
+        change({ medicines: [...medicines, name], catalogSelections: [...(current.current.catalogSelections ?? medicines.map(() => null)), selected] });
+    }
+    function removeMedicine(index: number) {
+        if (current.current.submission) return;
+        const medicines = current.current.medicines;
+        change({ medicines: medicines.filter((_, i) => i !== index), catalogSelections: (current.current.catalogSelections ?? medicines.map(() => null)).filter((_, i) => i !== index) });
+    }
     function setPharmacy(value: OrderPharmacy | undefined) { change({pharmacy:value}); }
     function setDeliveryAddress(value: string) { change({deliveryAddress:value}); }
     function setLocation(value: DraftLocation | undefined) { change({location:value}); }
@@ -87,7 +97,7 @@ function useDraftState(userId: string | undefined) {
             if (clearContents) {const previous=assetRef.current;assetRef.current=undefined;setAsset(undefined);void releasePrescriptionPickerCache(previous);}
         } finally { finalizing.current = false; }
     }
-    return { ...snapshot, setMedicines, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, restoreFailed, persistenceError };
+    return { ...snapshot, addMedicine, removeMedicine, setPharmacy, setDeliveryAddress, setLocation, prescriptionAsset, setPrescriptionAsset, reserveSubmission, resolveSubmission, isRestoring, restoreFailed, persistenceError };
 }
 const OrderDraftContext = createContext<ReturnType<typeof useDraftState> | null>(null);
 

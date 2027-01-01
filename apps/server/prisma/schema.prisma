@@ -302,6 +302,7 @@ model Pharmacy {
   createdAt         DateTime                  @default(now())
   updatedAt         DateTime                  @updatedAt
 
+  catalogStock PharmacyCatalogStock[]
   members             PharmacyMember[]
   orders              Order[]
   pharmacyAssignments PharmacyAssignment[]
@@ -434,6 +435,9 @@ model OrderItem {
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
+  catalogProductId String?
+  catalogProduct CatalogProduct? @relation(fields: [catalogProductId], references: [id], onDelete: Restrict)
+  catalogSnapshot Json?
   safetyReviews OrderItemSafetyReview[]
 
   @@index([orderId, status])
@@ -831,3 +835,60 @@ model AuditLog {
 
 
 
+
+enum CatalogState {
+  DRAFT
+  REVIEWED
+  APPROVED
+  RETIRED
+}
+
+enum StockAvailability {
+  AVAILABLE
+  OUT_OF_STOCK
+  UNKNOWN
+}
+
+model CatalogProduct {
+  id String @id @default(uuid())
+  genericName String @db.VarChar(200)
+  tradeName String @db.VarChar(200)
+  strength String @db.VarChar(100)
+  dosageForm String @db.VarChar(100)
+  packageDescription String @db.VarChar(100)
+  barcode String? @unique @db.VarChar(32)
+  searchText String
+  identityKey String @unique @db.VarChar(64)
+  sourceReference String @db.VarChar(500)
+  sourceVersion String @db.VarChar(100)
+  state CatalogState @default(DRAFT)
+  createdById String
+  reviewedById String?
+  reviewedPharmacyId String?
+  reviewedAt DateTime?
+  approvedById String?
+  approvedAt DateTime?
+  retiredById String?
+  retiredAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  stock PharmacyCatalogStock[]
+  orderItems OrderItem[]
+
+  @@index([state, tradeName, id])
+}
+
+model PharmacyCatalogStock {
+  pharmacyId String
+  pharmacy Pharmacy @relation(fields: [pharmacyId], references: [id], onDelete: Restrict)
+  productId String
+  product CatalogProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+  availability StockAvailability @default(UNKNOWN)
+  quantity Int?
+  version Int
+  updatedById String
+  updatedAt DateTime @updatedAt
+
+  @@id([pharmacyId, productId])
+  @@index([productId, availability, updatedAt])
+}

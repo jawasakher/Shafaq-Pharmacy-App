@@ -43,6 +43,10 @@ export default function PharmacistLayout() {
         }}
       />
       <Tabs.Screen
+        name="stock"
+        options={{ title: 'المخزون', tabBarIcon: ({ color }) => <Text style={{ fontSize: 20, color }}>▣</Text> }}
+      />
+      <Tabs.Screen
         name="account"
         options={{
           title: 'حسابي',

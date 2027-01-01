@@ -1,3 +1,4 @@
+import { productLabel } from '@/services/catalog-contract';
 import { quoteCurrencyLabel } from '@/services/currency';
 import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
@@ -37,7 +38,7 @@ export default function OrdersScreen() {
       <ThemedText style={styles.heading}>الطلب #{order.id.slice(0, 8)}</ThemedText>
       <ThemedText style={styles.status}>{orderStatusLabel(order.status)}</ThemedText>
       <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
-      {order.items.map(item => <ThemedText key={item.id} style={styles.body}>{item.medicineName} × {item.quantity}</ThemedText>)}
+      {order.items.map(item => <ThemedText key={item.id} style={styles.body}>{item.catalogSnapshot ? productLabel(item.catalogSnapshot) : item.medicineName} × {item.quantity}</ThemedText>)}
       {order.totalAmount != null && <ThemedText style={styles.body}>الإجمالي {order.totalAmount} {quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}</ThemedText>}
       <Pressable accessibilityRole="button" style={styles.button}
         onPress={() => router.push({ pathname: '/order-tracking', params: { orderId: order.id } })}>

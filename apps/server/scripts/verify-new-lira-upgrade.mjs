@@ -28,6 +28,7 @@ try {
       VALUES ('upgrade-pharmacy','Synthetic upgrade fixture',35,35,'APPROVED','OPEN',CURRENT_TIMESTAMP);
     INSERT INTO "Order" ("id","customerId","pharmacyId","status","deliveryAddress","deliveryLatitude","deliveryLongitude","medicineSubtotal","deliveryFee","totalAmount","currency","updatedAt")
       VALUES ('upgrade-order','upgrade-user','upgrade-pharmacy','DELIVERED','Synthetic destination',35,35,10000.25,2500.50,12500.75,'SYP',CURRENT_TIMESTAMP);
+    INSERT INTO "OrderItem" ("id","orderId","medicineName","quantity","updatedAt") VALUES ('upgrade-item','upgrade-order','Synthetic manual request',1,CURRENT_TIMESTAMP);
     INSERT INTO "Payment" ("id","orderId","provider","idempotencyKey","amount","currency","status","paidAt","updatedAt")
       VALUES ('upgrade-payment','upgrade-order','SYNTHETIC_ISOLATED_TEST','upgrade-payment-key',12500.75,'SYP','PAID',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
     INSERT INTO "Delivery" ("id","orderId","status","pickupAddress","pickupLatitude","pickupLongitude","dropoffAddress","dropoffLatitude","dropoffLongitude","updatedAt")
@@ -49,5 +50,8 @@ try {
   assert.deepEqual(cash,{expectedAmount:'2500.50',receivedAmount:'1000.25',currency:'SYP',currencyUnit:'UNVERIFIED',status:'PARTIALLY_PAID'});
   assert.deepEqual((await pg.query('SELECT status,"reviewedAssignmentId" FROM "PrescriptionVersion" WHERE id=\'upgrade-rx-version\'')).rows[0],{status:'ACCEPTED',reviewedAssignmentId:null});
   assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "OrderItemSafetyReview"')).rows[0].count,0);
-  console.log('PASS: old order/payment/cash decimals and states unchanged; units remain UNVERIFIED; no prescription/review evidence fabricated');
+  assert.deepEqual((await pg.query('SELECT "medicineName","quantity","catalogProductId","catalogSnapshot" FROM "OrderItem" WHERE id=\'upgrade-item\'')).rows[0],{medicineName:'Synthetic manual request',quantity:1,catalogProductId:null,catalogSnapshot:null});
+  assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "CatalogProduct"')).rows[0].count,0);
+  assert.equal((await pg.query('SELECT COUNT(*)::integer AS count FROM "PharmacyCatalogStock"')).rows[0].count,0);
+  console.log('PASS: historical amounts, order state and manual item unchanged; no review, catalog identity or stock fabricated');
 } finally { await pg.end(); }
