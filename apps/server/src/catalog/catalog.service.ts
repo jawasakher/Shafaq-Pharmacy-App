@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CatalogDraftDto, StockUpdateDto } from './catalog.dto.js';
+import { requireFacilityVerification,requireProfessionalVerification,facilityVerificationFilter } from '../verification/verification-policy.js';
 import { catalogIdentitySelect, lockCatalogProduct, requireApprovedCatalogProduct, requireSyntheticCatalog } from './catalog-policy.js';
 
 const FRESH_MS = 24*60*60*1000;
@@ -41,7 +42,7 @@ export class CatalogService {
       const where={...APPROVED,AND:search(p.q)};
       const [rows,total]=await Promise.all([
         tx.catalogProduct.findMany({where,skip:(p.page-1)*p.limit,take:p.limit,orderBy:[{tradeName:'asc'},{id:'asc'}],
-          select:{...identity,stock:{where:{pharmacy:{...PHARMACY_VISIBLE,...(pharmacyId?{id:pharmacyId}:{})}},select:{availability:true,updatedAt:true}}}}),
+          select:{...identity,stock:{where:{pharmacy:{...PHARMACY_VISIBLE,professionalVerifications:{some:facilityVerificationFilter()},...(pharmacyId?{id:pharmacyId}:{})}},select:{availability:true,updatedAt:true}}}}),
         tx.catalogProduct.count({where})]);
       return {items:rows.map(({stock,...product})=>({...product,availability:availability(stock),availabilityUpdatedAt:stock.length?new Date(Math.max(...stock.map(r=>r.updatedAt.getTime()))):null})),page:p.page,limit:p.limit,total};
     },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
@@ -80,6 +81,7 @@ export class CatalogService {
       await requireSyntheticCatalog(tx);
       // Pharmacy first, then product: same lock order as stock and order admission.
       await this.member(tx,pharmacyId,actorId,'PHARMACIST');
+      await requireProfessionalVerification(tx,pharmacyId,actorId);
       const product=await lockCatalogProduct(tx,productId);
       if(!product)throw new NotFoundException('Catalog product not found');
       if(product.state!=='DRAFT'||!product.sourceReference.startsWith('SYNTHETIC:'))throw new ConflictException('Catalog product is not reviewable');
@@ -94,6 +96,7 @@ export class CatalogService {
       if(!candidate)throw new NotFoundException('Catalog product not found');
       if(!candidate.reviewedById||!candidate.reviewedPharmacyId||candidate.reviewedById===actorId)throw new ConflictException('Independent professional review required');
       await this.member(tx,candidate.reviewedPharmacyId,candidate.reviewedById,'PHARMACIST');
+      await requireProfessionalVerification(tx,candidate.reviewedPharmacyId,candidate.reviewedById);
       const product=await lockCatalogProduct(tx,productId);
       if(product?.state!=='REVIEWED'||!product.sourceReference.startsWith('SYNTHETIC:'))throw new ConflictException('Catalog product is not approvable');
       const row=await tx.catalogProduct.update({where:{id:productId},data:{state:'APPROVED',approvedById:actorId,approvedAt:new Date()}});
@@ -127,6 +130,8 @@ export class CatalogService {
     return this.prisma.$transaction(async tx=>{
       await requireSyntheticCatalog(tx);
       await this.member(tx,pharmacyId,actorId,role);
+      await requireFacilityVerification(tx,pharmacyId);
+      if(role==='PHARMACIST')await requireProfessionalVerification(tx,pharmacyId,actorId);
       await requireApprovedCatalogProduct(tx,productId); // row lock serializes stock version including first insert
       const key={pharmacyId,productId};
       const prior=await tx.pharmacyCatalogStock.findUnique({where:{pharmacyId_productId:key}});

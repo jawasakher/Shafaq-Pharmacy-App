@@ -15,6 +15,7 @@ tags:
   - name: Health
   - name: Identity
   - name: Addresses
+  - name: Verification
   - name: Support
   - name: Catalog
   - name: Pharmacies
@@ -32,6 +33,79 @@ security:
   - bearerAuth: []
 
 paths:
+  /verification/mine:
+    get:
+      tags: [Verification]
+      summary: Current active member scoped synthetic facility and own professional history
+      responses:
+        '200': {description: Synthetic verification history, empty outside test runtime}
+        '403': {description: Owner or pharmacist required}
+  /verification/applications:
+    post:
+      tags: [Verification]
+      summary: Submit synthetic facility or pharmacist verification evidence (test only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, pharmacyId, sourceReference, sourceVersion, expiresAt]
+              properties:
+                kind: {type: string, enum: [FACILITY, PROFESSIONAL]}
+                pharmacyId: {type: string}
+                sourceReference: {type: string, pattern: '^SYNTHETIC:', maxLength: 200}
+                sourceVersion: {type: string, maxLength: 100}
+                expiresAt: {type: string, format: date-time}
+      responses:
+        '201': {description: Pending synthetic verification}
+        '403': {description: Ineligible membership}
+        '409': {description: Existing pending or current verification}
+        '503': {description: Official verification not enabled}
+  /admin/verification/applications:
+    get:
+      tags: [Verification]
+      summary: MFA admin synthetic verification metadata queue
+      parameters:
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 10000}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50}}
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, APPROVED, REJECTED, REVOKED, EXPIRED]}}
+      responses:
+        '200': {description: Metadata page}
+        '403': {description: MFA admin required}
+  /admin/verification/applications/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Verification]
+      summary: Explicit audited MFA admin synthetic verification detail
+      responses:
+        '200': {description: Synthetic detail}
+        '404': {description: Verification not found}
+        '503': {description: Official verification not enabled}
+  /admin/verification/applications/{id}/decision:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      tags: [Verification]
+      summary: Independent MFA admin synthetic decision with expected version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, expectedVersion]
+              properties:
+                decision: {type: string, enum: [APPROVED, REJECTED, REVOKED]}
+                expectedVersion: {type: integer, minimum: 1, maximum: 2147483646}
+      responses:
+        '201': {description: Recorded decision}
+        '403': {description: Independent reviewer or eligible membership required}
+        '409': {description: Invalid state, expired evidence, stale version}
+        '503': {description: Official verification not enabled}
   /support/tickets:
     get:
       tags: [Support]

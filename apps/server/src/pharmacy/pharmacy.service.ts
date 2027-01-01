@@ -6,6 +6,7 @@ import {
     NotFoundException,
 } from '@nestjs/common';
 
+import { requireFacilityVerification } from '../verification/verification-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export type PharmacyApplicationInput = {
@@ -322,6 +323,7 @@ export class PharmacyService {
             );
         }
 
+        await requireFacilityVerification(tx,pharmacyId);
         await tx.auditLog.create({ data: { actorId: actorUserId, action: 'PHARMACY_OPERATION_CHANGED', entityType: 'Pharmacy', entityId: pharmacyId, metadata: { from: 'CLOSED', to: 'OPEN' } } });
         return tx.pharmacy.findUniqueOrThrow({
             where: {

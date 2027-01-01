@@ -8,6 +8,7 @@ import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import type { UserRole } from '@prisma/client';
 
@@ -85,6 +86,9 @@ describe('Consultation lifecycle and confidentiality (e2e)', () => {
         },
       },
     });
+    await verifyFixtureFacility(prisma, pharmacy.id, owner.id);
+    await verifyFixtureProfessional(prisma, pharmacy.id, pharmacist.id);
+    await verifyFixtureProfessional(prisma, pharmacy.id, colleague.id);
     return {
       pharmacy,
       owner,

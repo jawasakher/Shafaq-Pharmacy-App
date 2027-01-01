@@ -46,6 +46,7 @@ export default function PharmacistLayout() {
         name="stock"
         options={{ title: 'المخزون', tabBarIcon: ({ color }) => <Text style={{ fontSize: 20, color }}>▣</Text> }}
       />
+      <Tabs.Screen name="professional-verification" options={{href:null}}/>
       <Tabs.Screen
         name="account"
         options={{

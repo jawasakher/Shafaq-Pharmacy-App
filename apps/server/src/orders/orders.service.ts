@@ -11,6 +11,7 @@ import {
 import { OrderStatus, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 
+import { requireFacilityVerification,requireProfessionalVerification,facilityVerificationFilter,assertSyntheticVerificationMode } from '../verification/verification-policy.js';
 import { requireApprovedCatalogProduct, reviewMatchesSnapshot } from '../catalog/catalog-policy.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
@@ -135,6 +136,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             if (!pharmacy) throw new NotFoundException('Pharmacy not found');
             if (pharmacy.approvalStatus !== 'APPROVED') throw new BadRequestException('Pharmacy is not approved');
             if (pharmacy.operationalStatus !== 'OPEN') throw new BadRequestException('Pharmacy is currently closed');
+            await requireFacilityVerification(tx,dto.pharmacyId);
             const productSnapshots = new Map<string,Awaited<ReturnType<typeof requireApprovedCatalogProduct>>>();
             for (const id of [...new Set(payload.items.flatMap(i=>i.catalogProductId === undefined ? [] : [i.catalogProductId]))].sort()) {
                 if (typeof id !== 'string' || !id.trim() || id.length>64) throw new BadRequestException('Invalid catalog identity');
@@ -294,6 +296,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             // transfer responsibility again after another pharmacy won.
             await this.lockOrder(tx, reference.orderId);
             await this.requireTransferMembership(tx, reference.pharmacyId, actorUserId);
+            await requireFacilityVerification(tx,reference.pharmacyId);
             const assignment = await tx.pharmacyAssignment.findUniqueOrThrow({
                 where: { id: assignmentId },
                 select: { id: true, orderId: true, pharmacyId: true, status: true, expiredAt: true },
@@ -512,6 +515,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                 actorUserId,
             );
 
+            await assertSyntheticVerificationMode(tx);
             await this.expireTransferOffers(tx, order.id);
 
             const existingOffer = await tx.pharmacyAssignment.findFirst({
@@ -814,6 +818,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             const assignment = await this.getActiveAssignment(tx, orderId);
             const member = await this.requireActivePharmacyMembership(tx, assignment.pharmacyId, actorUserId);
             if (member.role !== 'PHARMACIST') throw new BadRequestException('Only the responsible pharmacist may review medication safety');
+            await requireProfessionalVerification(tx,assignment.pharmacyId,actorUserId);
             if (verified && item.catalogProductId) {
                 await requireApprovedCatalogProduct(tx,item.catalogProductId);
                 if(!reviewMatchesSnapshot(item.catalogSnapshot,evidence)) throw new ConflictException('Selected catalog identity cannot be substituted');
@@ -1236,7 +1241,10 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         pharmacyId: string,
         userId: string,
     ) {
-        return this.requireTransferMembership(tx, pharmacyId, userId);
+        const member=await this.requireTransferMembership(tx,pharmacyId,userId);
+        await requireFacilityVerification(tx,pharmacyId);
+        if(member.role==='PHARMACIST')await requireProfessionalVerification(tx,pharmacyId,userId);
+        return member;
     }
 
     private async requireTransferMembership(
@@ -1304,11 +1312,13 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         const excluded = new Set(history.map((item) => item.pharmacyId));
         excluded.add(current.pharmacyId);
 
-        const pharmacies = await tx.pharmacy.findMany({
+        if(process.env.NODE_ENV==='test')await assertSyntheticVerificationMode(tx);
+        const pharmacies = process.env.NODE_ENV!=='test'?[]:await tx.pharmacy.findMany({
             where: {
                 approvalStatus: 'APPROVED',
                 operationalStatus: 'OPEN',
                 id: { notIn: [...excluded] },
+                professionalVerifications:{some:facilityVerificationFilter()},
                 members: {
                     some: {
                         status: 'ACTIVE',
@@ -1343,7 +1353,11 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                     a.id.localeCompare(b.id),
             );
 
-        const candidate = candidates[0];
+        let candidate:typeof candidates[number]|undefined;
+        for(const potential of candidates){
+            try { await requireFacilityVerification(tx,potential.id); candidate=potential;break; }
+            catch(error){ if(!(error instanceof ConflictException))throw error; }
+        }
         if (!candidate) {
             await this.orderState.transitionToNoPharmacyAvailable(tx, {
                 orderId: order.id,

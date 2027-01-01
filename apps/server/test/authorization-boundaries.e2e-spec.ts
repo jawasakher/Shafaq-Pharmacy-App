@@ -7,6 +7,7 @@ import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
 
 describe('P0 authorization boundaries across roles', () => {
@@ -38,10 +39,14 @@ describe('P0 authorization boundaries across roles', () => {
     }
     async function pharmacy() {
       const id = randomUUID(); pharmacyIds.add(id);
-      return prisma.pharmacy.create({ data: { id, name: 'Synthetic authorized pharmacy', latitude: 35.5, longitude: 35.7, approvalStatus: 'APPROVED', operationalStatus: 'OPEN' } });
+      const fixture = await prisma.pharmacy.create({ data: { id, name: 'Synthetic authorized pharmacy', latitude: 35.5, longitude: 35.7, approvalStatus: 'APPROVED', operationalStatus: 'OPEN' } });
+      await verifyFixtureFacility(prisma, id);
+      return fixture;
     }
-    function membership(pharmacyId: string,userId: string,role: 'OWNER' | 'PHARMACIST') {
-      return prisma.pharmacyMember.create({ data: { pharmacyId, userId, role, status: 'ACTIVE' } });
+    async function membership(pharmacyId: string,userId: string,role: 'OWNER' | 'PHARMACIST') {
+      const fixture = await prisma.pharmacyMember.create({ data: { pharmacyId, userId, role, status: 'ACTIVE' } });
+      if (role === 'PHARMACIST') await verifyFixtureProfessional(prisma, pharmacyId, userId);
+      return fixture;
     }
     function get(url: string, token: string) { return request(app.getHttpServer()).get(url).set('Authorization',`Bearer ${token}`); }
     function post(url: string, token: string, body: Record<string,unknown>) { return request(app.getHttpServer()).post(url).set('Authorization',`Bearer ${token}`).send(body); }

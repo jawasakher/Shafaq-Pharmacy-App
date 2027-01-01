@@ -36,6 +36,7 @@ export default function AdminLayout() {
         name="support"
         options={{ title: 'الدعم', tabBarIcon: ({color}) => <ThemedText style={{fontSize:20,color}}>؟</ThemedText> }}
       />
+      <Tabs.Screen name="verification-review" options={{title:'التحقق',tabBarIcon:({color})=><ThemedText style={{fontSize:20,color}}>✓</ThemedText>}}/>
       <Tabs.Screen
         name="operations"
         options={{

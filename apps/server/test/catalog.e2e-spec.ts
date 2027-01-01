@@ -9,6 +9,7 @@ import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility, verifyFixtureProfessional } from './fixtures/verified-professional.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
 
 describe('Catalog and pharmacy inventory API (e2e)', () => {
@@ -70,7 +71,11 @@ describe('Catalog and pharmacy inventory API (e2e)', () => {
         } });
         pharmacies.add(row.id);
         await prisma.pharmacyMember.create({ data: { pharmacyId: row.id, userId: ownerId, role: 'OWNER', status: 'ACTIVE' } });
-        if (pharmacistId) await prisma.pharmacyMember.create({ data: { pharmacyId: row.id, userId: pharmacistId, role: 'PHARMACIST', status: 'ACTIVE' } });
+        await verifyFixtureFacility(prisma, row.id, ownerId);
+        if (pharmacistId) {
+            await prisma.pharmacyMember.create({ data: { pharmacyId: row.id, userId: pharmacistId, role: 'PHARMACIST', status: 'ACTIVE' } });
+            await verifyFixtureProfessional(prisma, row.id, pharmacistId);
+        }
         return row.id;
     }
     function draftData(suffix = randomUUID().slice(0, 8)) {

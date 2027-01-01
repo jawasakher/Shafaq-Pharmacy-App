@@ -8,6 +8,7 @@ import { AuthSessionService } from '../src/identity/auth-session.service.js';
 import { OTP_DELIVERY } from '../src/identity/otp-delivery.port.js';
 import { TestOtpDeliveryService } from '../src/identity/test-otp-delivery.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { verifyFixtureFacility } from './fixtures/verified-professional.js';
 import { createFixtureInternalToken } from './fixtures/admin-session.js';
 import type { UserRole } from '@prisma/client';
 
@@ -299,6 +300,7 @@ describe('Final administration and MFA acceptance', () => {
     await patch(pp, ownerAccess, { approvalStatus: 'APPROVED' }).expect(403);
     await patch(pp, a.access, { approvalStatus: 'SUSPENDED' }).expect(409);
     await patch(pp, a.access, { approvalStatus: 'APPROVED' }).expect(200);
+    await verifyFixtureFacility(prisma, p.id, owner.id);
     await post(`/pharmacies/admin/${p.id}/open`, a.access).expect(201);
     await patch(pp, a.access, { approvalStatus: 'SUSPENDED' })
       .expect(200)
