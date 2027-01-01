@@ -93,7 +93,7 @@ jobs:
           keytool -exportcert -keystore android/app/debug.keystore -storepass android -alias androiddebugkey > expected-test-cert.der
           expected_cert="$(sha256sum expected-test-cert.der | awk '{print $1}')"
           cat acceptance-signature.txt
-          actual_cert="$(python3 -c "import re,pathlib; s=pathlib.Path('acceptance-signature.txt').read_text(); m=re.findall(r'^\s*Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F: ]+)\s*$',s,re.M); assert len(m)==1; print(re.sub(r'[^0-9a-fA-F]','',m[0]).lower())")"
+          actual_cert="$(python3 -c "import re,pathlib; s=pathlib.Path('acceptance-signature.txt').read_text(); assert re.search(r'^Number of signers:\s*1\s*$',s,re.M); m=re.findall(r'^\s*(?:Signer #1|V[23](?:\.1)? Signer:) certificate SHA-256 digest:\s*([0-9a-fA-F: ]+)\s*$',s,re.M); d={re.sub(r'[^0-9a-fA-F]','',x).lower() for x in m}; assert len(d)==1; print(d.pop())")"
           printf 'Expected test certificate DER SHA-256: %s\nAPK signer certificate SHA-256: %s\n' "$expected_cert" "$actual_cert"
           [[ "$actual_cert" =~ ^[0-9a-f]{64}$ ]]
           test "$actual_cert" = "$expected_cert"
