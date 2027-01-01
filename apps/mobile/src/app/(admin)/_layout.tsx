@@ -33,6 +33,10 @@ export default function AdminLayout() {
         }}
       />
       <Tabs.Screen
+        name="support"
+        options={{ title: 'الدعم', tabBarIcon: ({color}) => <ThemedText style={{fontSize:20,color}}>؟</ThemedText> }}
+      />
+      <Tabs.Screen
         name="operations"
         options={{
           title: 'العمليات',
