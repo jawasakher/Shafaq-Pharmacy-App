@@ -88,22 +88,30 @@ jobs:
           toolsdir="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
           "$toolsdir/aapt" dump badging "$apk" | grep -F "package: name='com.shafaq.mobile.acceptance.rc'"
           "$toolsdir/apksigner" verify --verbose --print-certs "$apk" > acceptance-signature.txt
-          actual_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' acceptance-signature.txt | tr '[:upper:]' '[:lower:]' | tr -d ':')"
-          expected_cert="$(LC_ALL=C keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey | sed -n 's/^[[:space:]]*SHA256: //p' | tr '[:upper:]' '[:lower:]' | tr -d ':')"
-          test -n "$expected_cert"
+          # The JDK's human-readable listing varies between versions/locales.
+          # Hash the exported DER certificate itself and normalize both digests.
+          keytool -exportcert -keystore android/app/debug.keystore -storepass android -alias androiddebugkey > expected-test-cert.der
+          expected_cert="$(sha256sum expected-test-cert.der | awk '{print $1}')"
+          cat acceptance-signature.txt
+          actual_cert="$(python3 -c "import re,pathlib; s=pathlib.Path('acceptance-signature.txt').read_text(); m=re.findall(r'^\s*Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F: ]+)\s*$',s,re.M); assert len(m)==1; print(re.sub(r'[^0-9a-fA-F]','',m[0]).lower())")"
+          printf 'Expected test certificate DER SHA-256: %s\nAPK signer certificate SHA-256: %s\n' "$expected_cert" "$actual_cert"
+          [[ "$actual_cert" =~ ^[0-9a-f]{64}$ ]]
           test "$actual_cert" = "$expected_cert"
           "$toolsdir/aapt" dump xmltree "$apk" AndroidManifest.xml > acceptance-manifest.txt
+          echo "Verified APK signer certificate"
           grep -F 'com.shafaq.mobile.acceptance.rc' acceptance-manifest.txt
           grep -F 'shafaq-rc-test' acceptance-manifest.txt
           grep -F 'android:allowBackup' acceptance-manifest.txt | grep -F '0x0'
           grep -F 'android:networkSecurityConfig' acceptance-manifest.txt
           if grep -F 'expo.modules.updates.EXPO_UPDATE_URL' acceptance-manifest.txt; then exit 1; fi
+          echo "Verified manifest isolation"
           "$toolsdir/aapt" dump xmltree "$apk" res/xml/acceptance_network_security.xml > acceptance-network.txt
           grep -F '127.0.0.1' acceptance-network.txt
           "$toolsdir/aapt" dump badging "$apk" | grep -F "native-code: 'arm64-v8a'"
           unzip -l "$apk" | grep -F 'assets/index.android.bundle'
           unzip -p "$apk" assets/index.android.bundle > acceptance-bundle.bin
           LC_ALL=C grep -aFq 'http://127.0.0.1:18300/api/v1' acceptance-bundle.bin
+          echo "Verified ARM64, embedded test bundle, and loopback URL"
           mkdir -p acceptance-output
           cp "$apk" acceptance-output/Shafaq-RC-Test-arm64.apk
           cp acceptance-signature.txt acceptance-manifest.txt acceptance-network.txt acceptance-output/
