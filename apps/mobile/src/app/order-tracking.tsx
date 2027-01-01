@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { decidePrice, getOrder, orderPharmacy, orderStatusLabel, type Order } from '@/services/orders';
+import { quoteCurrencyLabel, isNewLira } from '@/services/currency';
 import { CustomerPrescriptionCard } from '@/components/prescriptions/prescription-cards';
 import { CustomerDeliveryCard } from '@/components/delivery/customer-delivery-card';
 
@@ -34,6 +35,7 @@ export default function OrderTrackingScreen() {
 
   const respond = async (decision: 'ACCEPT' | 'REJECT') => {
     if (!order || pending.current || order.status !== 'CUSTOMER_CONFIRMATION_PENDING') return;
+    if (decision === 'ACCEPT' && (!isNewLira(order.currency, order.currencyUnit) || order.pricingCurrencyUnit !== 'NEW_LIRA')) return;
     pending.current = true;
     setBusy(true);
     setError('');
@@ -57,15 +59,19 @@ export default function OrderTrackingScreen() {
           <ThemedText style={styles.heading}>{orderStatusLabel(order.status)}</ThemedText>
           <ThemedText style={styles.body}>رقم الطلب {order.id}</ThemedText>
           <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
-          {order.items.map(item => <ThemedText key={item.id} style={styles.body}>{item.medicineName} × {item.quantity}{item.totalPrice != null ? ` • ${item.totalPrice} ${order.currency}` : ''}</ThemedText>)}
+          {order.items.map(item => <View key={item.id}>
+            <ThemedText style={styles.body}>{item.medicineName} × {item.quantity}{item.totalPrice != null ? ` • ${item.totalPrice} ${quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}` : ''}</ThemedText>
+            {item.medicationSafety?.productName ? <ThemedText style={styles.body}>المنتج الذي راجعه الصيدلي: {item.medicationSafety.productName} · {item.medicationSafety.strength} · {item.medicationSafety.dosageForm} · {item.medicationSafety.packageDescription}</ThemedText> : <ThemedText style={styles.body}>بانتظار التحقق من الدواء</ThemedText>}
+            {item.medicationSafety?.decision === 'NOT_PERMITTED' && <ThemedText style={styles.error}>لا يمكن صرف هذا الصنف ضمن الخدمة</ThemedText>}
+          </View>)}
           {order.totalAmount != null && <View style={styles.group}>
-            <ThemedText style={styles.body}>الأدوية {order.medicineSubtotal} {order.currency}</ThemedText>
-            <ThemedText style={styles.body}>التوصيل {order.deliveryFee} {order.currency}</ThemedText>
-            <ThemedText style={styles.heading}>الإجمالي {order.totalAmount} {order.currency}</ThemedText>
+            <ThemedText style={styles.body}>الأدوية {order.medicineSubtotal} {quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}</ThemedText>
+            <ThemedText style={styles.body}>التوصيل {order.deliveryFee} {quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}</ThemedText>
+            <ThemedText style={styles.heading}>الإجمالي {order.totalAmount} {quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}</ThemedText>
           </View>}
           {order.status === 'CUSTOMER_CONFIRMATION_PENDING' && order.totalAmount != null && <>
-            <ThemedText style={styles.body}>راجعي السعر النهائي قبل الموافقة</ThemedText>
-            <Pressable accessibilityRole="button" disabled={busy || loading || Boolean(error)} style={styles.button} onPress={() => void respond('ACCEPT')}><ThemedText style={styles.buttonText}>الموافقة على السعر</ThemedText></Pressable>
+            <ThemedText style={styles.body}>{isNewLira(order.currency, order.currencyUnit) && order.pricingCurrencyUnit === 'NEW_LIRA' ? 'راجعي السعر النهائي بالليرة السورية الجديدة قبل الموافقة' : 'وحدة السعر التاريخية غير مؤكدة لا يمكن الموافقة'}</ThemedText>
+            <Pressable accessibilityRole="button" disabled={busy || loading || Boolean(error) || !isNewLira(order.currency, order.currencyUnit) || order.pricingCurrencyUnit !== 'NEW_LIRA'} style={styles.button} onPress={() => void respond('ACCEPT')}><ThemedText style={styles.buttonText}>الموافقة على السعر</ThemedText></Pressable>
             <Pressable accessibilityRole="button" disabled={busy || loading || Boolean(error)} style={styles.secondary} onPress={() => void respond('REJECT')}><ThemedText style={styles.secondaryText}>رفض السعر وإغلاق الطلب</ThemedText></Pressable>
           </>}
           {order.status === 'PAYMENT_PENDING' && <ThemedText style={styles.body}>الدفع الإلكتروني غير متاح حالياً ولن يتغير الطلب قبل تأكيد دفع موثوق</ThemedText>}

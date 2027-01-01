@@ -13,6 +13,8 @@ import { createHash } from 'node:crypto';
 
 import { PrismaService } from '../prisma/prisma.service.js';
 import { requireVerifiedSettlement } from '../payments/settlement-gate.js';
+import { MedicationSafetyReviewDto } from './dto/medication-safety-review.dto.js';
+import { publicSafetyReview, requireMedicationSafety, safetyReviewSelect } from './medication-safety-gate.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { DeliveryPricingService } from './delivery-pricing.service.js';
 import { PharmacyQuoteDto } from './dto/pharmacy-quote.dto.js';
@@ -137,6 +139,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                     customerId, idempotencyKey, requestFingerprint: fingerprint,
                     pharmacyId: payload.pharmacyId,
                     status: 'PENDING',
+                    currencyUnit: 'NEW_LIRA',
                     deliveryAddress: payload.deliveryAddress,
                     deliveryLatitude: payload.deliveryLatitude,
                     deliveryLongitude: payload.deliveryLongitude,
@@ -151,7 +154,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
     }
 
     private readonly customerOrderInclude = {
-        items: true,
+        items: { include: { safetyReviews: { orderBy: { revision: 'desc' }, select: safetyReviewSelect } } },
         pharmacy: { select: { id: true, name: true } },
         assignments: {
             orderBy: { createdAt: 'asc' },
@@ -238,12 +241,11 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             const paid = order.payments.filter(payment => payment.status === 'PAID');
             if (paid.length !== 1 || !paid[0]?.paidAt || !order.totalAmount ||
                 !paid[0].amount.equals(order.totalAmount) || paid[0].currency !== order.currency ||
+                order.currency !== 'SYP' || order.currencyUnit !== 'NEW_LIRA' || order.pricingCurrencyUnit !== 'NEW_LIRA' || paid[0].currencyUnit !== 'NEW_LIRA' ||
                 order.payments.some(payment => ['UNKNOWN', 'REFUND_PENDING', 'REFUNDED', 'PARTIALLY_REFUNDED'].includes(payment.status))) {
                 throw new ConflictException('Valid confirmed payment is required');
             }
-            if ((order.requiresPrescription || order.prescription) && order.prescription?.status !== 'ACCEPTED') {
-                throw new ConflictException('Accepted prescription is required');
-            }
+            await requireMedicationSafety(tx, orderId, assignment);
             if (to === 'READY_FOR_PICKUP' && await tx.delivery.findFirst({
                 where: { orderId, status: { not: 'COMPLETED' } },
                 select: { id: true },
@@ -409,6 +411,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                         pricingCalculatedAt: null,
                         pricingQuoteAt: null,
                         pricingSupported: null,
+                        pricingCurrencyUnit: null,
                         pricingConfigurationVersion: null,
                         pricingStrategy: null,
                         pricingConfigurationRef: null,
@@ -589,7 +592,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
     async listPharmacyReviewingAssignments(actorUserId: string) {
         const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
         if (pharmacyIds.length === 0) return [];
-        return this.prisma.pharmacyAssignment.findMany({
+        const rows = await this.prisma.pharmacyAssignment.findMany({
             where: {
                 pharmacyId: { in: pharmacyIds },
                 status: 'ACTIVE',
@@ -598,25 +601,36 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             orderBy: [{ offeredAt: 'asc' }, { id: 'asc' }],
             select: {
                 id: true, orderId: true, status: true,
-                order: { select: { id: true, status: true, items: { select: {
+                order: { select: { id: true, status: true, currency: true, currencyUnit: true, items: { select: {
                     id: true, medicineName: true, quantity: true, status: true, unitPrice: true,
+                    safetyReviews: { orderBy: { revision: 'desc' }, select: safetyReviewSelect },
                 } } } },
             },
         });
+        return rows.map(row => ({ ...row, order: { ...row.order, items: row.order.items.map(item => {
+            const { safetyReviews, ...details } = item;
+            return { ...details, medicationSafety: publicSafetyReview(safetyReviews, row.id) };
+        }) } }));
     }
 
     async listPharmacyActiveOrders(actorUserId: string) {
         const pharmacyIds = await this.listMemberPharmacyIds(actorUserId);
         if (!pharmacyIds.length) return [];
-        return this.prisma.pharmacyAssignment.findMany({
+        const rows = await this.prisma.pharmacyAssignment.findMany({
             where: { pharmacyId: { in: pharmacyIds }, status: 'ACTIVE',
                 order: { status: { in: ['CUSTOMER_CONFIRMATION_PENDING', 'PAYMENT_PENDING', 'PAID', 'PHARMACY_PREPARING', 'READY_FOR_PICKUP', 'IN_DELIVERY'] } } },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
             select: { id: true, orderId: true, status: true, order: { select: {
-                id: true, status: true, totalAmount: true, currency: true, items: true,
+                id: true, status: true, totalAmount: true, currency: true, currencyUnit: true, pricingCurrencyUnit: true,
+                items: { include: { safetyReviews: { orderBy: { revision: 'desc' }, select: safetyReviewSelect } } },
                 deliveries: { orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true } },
             } } },
         });
+        return rows.map(row => ({ ...row, order: { ...row.order, items: row.order.items.map(item => {
+            const { safetyReviews, ...details } = item;
+            return { ...details, medicationSafety: publicSafetyReview(safetyReviews, row.id) };
+        }) } }));
+
     }
 
     async listPharmacyTransferHistory(actorUserId: string) {
@@ -762,6 +776,51 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         });
     }
 
+    async reviewMedicationItem(orderId: string, itemId: string, actorUserId: string, dto: MedicationSafetyReviewDto, requestId?: string) {
+        if (!dto || !['UNVERIFIED', 'NON_PRESCRIPTION', 'PRESCRIPTION_REQUIRED', 'NOT_PERMITTED'].includes(dto.decision) ||
+            !Number.isInteger(dto.expectedRevision) || dto.expectedRevision < 0 || dto.expectedRevision >= 2147483647) {
+            throw new BadRequestException('Invalid medication review');
+        }
+        const verified = ['NON_PRESCRIPTION', 'PRESCRIPTION_REQUIRED'].includes(dto.decision);
+        const field = (value: unknown, limit: number) => {
+            if (value === undefined || value === null) return null;
+            if (typeof value !== 'string' || value.trim().length > limit || [...value].some(character => character.charCodeAt(0) < 32)) throw new BadRequestException('Invalid medication review fields');
+            return value.trim() || null;
+        };
+        const evidence = {
+            productName: field(dto.productName, 200), strength: field(dto.strength, 100),
+            dosageForm: field(dto.dosageForm, 100), packageDescription: field(dto.packageDescription, 100),
+            evidenceReference: field(dto.evidenceReference, 500),
+        };
+        if (verified && Object.values(evidence).some(value => !value)) throw new BadRequestException('Verified classification requires exact product identity and evidence reference');
+        return this.prisma.$transaction(async tx => {
+            await this.lockOrder(tx, orderId);
+            const order = await tx.order.findUnique({ where: { id: orderId }, select: { status: true, customerId: true, requiresPrescription: true } });
+            if (!order || !await tx.orderItem.findFirst({ where: { id: itemId, orderId }, select: { id: true } })) throw new NotFoundException('Order item not found');
+            if (order.status !== 'PHARMACY_REVIEWING') throw new ConflictException('Medication review is unavailable');
+            const assignment = await this.getActiveAssignment(tx, orderId);
+            const member = await this.requireActivePharmacyMembership(tx, assignment.pharmacyId, actorUserId);
+            if (member.role !== 'PHARMACIST') throw new BadRequestException('Only the responsible pharmacist may review medication safety');
+            if (await tx.pharmacyAssignment.findFirst({ where: { orderId, status: 'OFFERED' }, select: { id: true } })) throw new ConflictException('Order has a pending pharmacy transfer');
+            const previous = await tx.orderItemSafetyReview.findFirst({ where: { orderItemId: itemId, assignmentId: assignment.id }, orderBy: { revision: 'desc' }, select: { revision: true } });
+            if ((previous?.revision ?? 0) !== dto.expectedRevision) throw new ConflictException('Medication review changed; reload before deciding');
+            const review = await tx.orderItemSafetyReview.create({
+                data: { orderItemId: itemId, assignmentId: assignment.id, reviewerId: actorUserId,
+                    decision: dto.decision, revision: dto.expectedRevision + 1, ...evidence },
+                select: safetyReviewSelect,
+            });
+            if (dto.decision === 'PRESCRIPTION_REQUIRED' && !order.requiresPrescription) {
+                await tx.order.update({ where: { id: orderId }, data: { requiresPrescription: true } });
+                await tx.notification.create({ data: { userId: order.customerId, type: 'ORDER_STATUS',
+                    title: 'تحديث حالة الطلب', body: 'يلزم استكمال طلبك قبل المعالجة' } });
+            }
+            await tx.auditLog.create({ data: { actorId: actorUserId, action: 'MEDICATION_SAFETY_REVIEWED',
+                entityType: 'OrderItem', entityId: itemId, requestId,
+                metadata: { revision: review.revision, assignmentId: assignment.id } } });
+            return publicSafetyReview([review], assignment.id);
+        });
+    }
+
     async quotePharmacyOrder(
         orderId: string,
         actorUserId: string,
@@ -803,12 +862,12 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                 actorUserId,
             );
 
-            if ((order.requiresPrescription || order.prescription) && order.prescription?.status !== 'ACCEPTED') {
-                throw new ConflictException('Prescription must be accepted before pricing');
-            }
-
             if (await tx.pharmacyAssignment.findFirst({ where: { orderId, status: 'OFFERED' }, select: { id: true } })) {
                 throw new ConflictException('Order has a pending pharmacy transfer');
+            }
+
+            if (order.currency !== 'SYP' || order.currencyUnit !== 'NEW_LIRA' || dto.currencyUnit !== 'NEW_LIRA') {
+                throw new ConflictException('Order or quote currency unit is not verified as new Syrian lira');
             }
 
             this.validateQuoteItems(
@@ -828,6 +887,11 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                     (item) =>
                         !quotedItems.get(item.id)?.available,
                 );
+            // Availability-only updates are allowed for unavailable items,
+            // but no available line receives a price until safety is verified.
+            await requireMedicationSafety(tx, orderId, assignment,
+                hasUnavailableItem ? order.items.filter(item => quotedItems.get(item.id)?.available).map(item => item.id) : undefined);
+
 
             for (const orderItem of order.items) {
                 const quote = quotedItems.get(orderItem.id)!;
@@ -889,6 +953,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                         pricingCalculatedAt: null,
                         pricingQuoteAt: null,
                         pricingSupported: null,
+                        pricingCurrencyUnit: null,
                         pricingConfigurationVersion: null,
                         pricingStrategy: null,
                         pricingConfigurationRef: null,
@@ -978,6 +1043,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                         pricing.deliveryFee,
                     totalAmount,
                     currency: pricing.currency,
+                    pricingCurrencyUnit: pricing.currencyUnit,
                     pricingConfigurationVersion:
                         pricing.pricingConfigurationVersion,
                     pricingStrategy:
@@ -1031,6 +1097,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
         orderId: string,
         customerId: string,
         decision: 'ACCEPT' | 'REJECT' | undefined,
+        currencyUnit?: 'NEW_LIRA',
     ) {
         if (decision !== 'ACCEPT' && decision !== 'REJECT') {
             throw new BadRequestException(
@@ -1048,6 +1115,7 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
                         customerId: true,
                         status: true,
                         medicineSubtotal: true, deliveryFee: true, totalAmount: true,
+                        currency: true, currencyUnit: true, pricingCurrencyUnit: true,
                         pricingOriginPharmacyId: true, pricingSupported: true, pricingQuoteAt: true,
                         items: { select: { quantity: true, status: true, unitPrice: true, totalPrice: true } },
                         prescription: { select: { status: true } }, requiresPrescription: true,
@@ -1074,7 +1142,9 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             }
 
             if (decision === 'ACCEPT') {
+                if (currencyUnit !== 'NEW_LIRA' || order.currency !== 'SYP' || order.currencyUnit !== 'NEW_LIRA' || order.pricingCurrencyUnit !== 'NEW_LIRA') throw new ConflictException('New Syrian lira quote acknowledgement required');
                 const assignment = await this.getActiveAssignment(tx, order.id);
+                await requireMedicationSafety(tx, orderId, assignment);
                 const pharmacy = await tx.pharmacy.findUnique({ where: { id: assignment.pharmacyId }, select: { approvalStatus: true } });
                 const validItems = order.items.length > 0 && order.items.every(item =>
                     item.status === 'AVAILABLE' && item.unitPrice !== null && item.totalPrice !== null &&
@@ -1401,12 +1471,19 @@ export class OrdersService implements OnApplicationBootstrap, OnModuleDestroy {
             deliveryAddress: order.deliveryAddress,
             deliveryLatitude: order.deliveryLatitude,
             deliveryLongitude: order.deliveryLongitude,
-            items: order.items,
+            items: order.items.map((item: { safetyReviews: Parameters<typeof publicSafetyReview>[0]; [key: string]: unknown }) => {
+                const { safetyReviews, ...details } = item;
+                const current = order.assignments?.find((assignment: { status: string }) => assignment.status === 'ACTIVE')
+                    ?? order.assignments?.find((assignment: { status: string }) => assignment.status === 'COMPLETED');
+                return { ...details, medicationSafety: publicSafetyReview(safetyReviews, current?.id) };
+            }),
             assignments: order.assignments,
             medicineSubtotal: order.medicineSubtotal,
             deliveryFee: order.deliveryFee,
             totalAmount: order.totalAmount,
             currency: order.currency,
+            currencyUnit: order.currencyUnit,
+            pricingCurrencyUnit: order.pricingCurrencyUnit,
             pricingConfigurationVersion:
                 order.pricingConfigurationVersion,
             pricingStrategy: order.pricingStrategy,

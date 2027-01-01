@@ -133,8 +133,8 @@ export class DriverController {
 
   @Post('deliveries/:id/cash-exception')
   @HttpCode(HttpStatus.OK)
-  async reportCashException(@Req() req: AuthenticatedRequest,@Param('id') id:string,@Body() body:{receivedAmount?:unknown}) {
-    return {success:true,data:await this.deliveryService.reportCashException(req.user.id,id,body?.receivedAmount)};
+  async reportCashException(@Req() req: AuthenticatedRequest,@Param('id') id:string,@Body() body:{receivedAmount?:unknown;currencyUnit?:unknown}) {
+    return {success:true,data:await this.deliveryService.reportCashException(req.user.id,id,body?.receivedAmount,body?.currencyUnit)};
   }
 
   @Post('deliveries/:id/complete')
@@ -142,7 +142,7 @@ export class DriverController {
   async completeDelivery(
     @Req() request: AuthenticatedRequest,
     @Param('id') deliveryId: string,
-    @Body() body: { receivedAmount?: unknown },
+    @Body() body: { receivedAmount?: unknown; currencyUnit?: unknown },
   ) {
     return {
       success: true,
@@ -150,6 +150,7 @@ export class DriverController {
         request.user.id,
         deliveryId,
         body?.receivedAmount,
+        body?.currencyUnit,
       ),
     };
   }

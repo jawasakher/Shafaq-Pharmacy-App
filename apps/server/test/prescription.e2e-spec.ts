@@ -185,7 +185,7 @@ describe('Prescription API (e2e)', () => {
                     deliveryLongitude: 35.78,
                     items: {
                         create: {
-                            medicineName: 'Paracetamol',
+                            medicineName: 'Synthetic prescription fixture',
                             quantity: 1,
                             status: 'PENDING',
                         },
@@ -215,6 +215,46 @@ describe('Prescription API (e2e)', () => {
 
     // A real synthetic 1x1 PNG; never use a real prescription in tests.
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC', 'base64');
+
+    it('blocks customer false prescription flag until assigned pharmacist verifies the exact product and current prescription version', async () => {
+        const fixture = await createPrescriptionFixture();
+        const orderId = fixture.order.id;
+        await prisma.order.update({where:{id:orderId},data:{requiresPrescription:false,currencyUnit:'NEW_LIRA'}});
+        const item=await prisma.orderItem.findFirstOrThrow({where:{orderId}});
+        vi.stubEnv('SHAFAQ_PRICING_BASE_FEE','100');
+        vi.stubEnv('SHAFAQ_PRICING_PER_KM','10');
+        vi.stubEnv('SHAFAQ_PRICING_CURRENCY_UNIT','NEW_LIRA');
+        const quote=()=>request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/quote`)
+            .set('Authorization','Bearer '+fixture.pharmacistToken)
+            .send({currencyUnit:'NEW_LIRA',items:[{orderItemId:item.id,available:true,unitPrice:50}]});
+        await quote().expect(409);
+        const reviewItem=()=>request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/items/${item.id}/safety-review`)
+            .set('Authorization','Bearer '+fixture.pharmacistToken)
+            .send({decision:'PRESCRIPTION_REQUIRED',expectedRevision:0, productName:'Synthetic test product',strength:'TEST',dosageForm:'TEST',packageDescription:'TEST',evidenceReference:'SYNTHETIC TEST ONLY'});
+        await reviewItem().expect(200);
+        expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).requiresPrescription).toBe(true);
+        await quote().expect(409);
+        const owner=await request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/items/${item.id}/safety-review`)
+            .set('Authorization','Bearer '+fixture.ownerToken).send({decision:'NON_PRESCRIPTION',expectedRevision:1}).expect(403);
+        expect(owner.status).toBe(403);
+        const upload=await request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/prescription`)
+            .set('Authorization','Bearer '+fixture.customer.token)
+            .attach('file',png,{filename:'synthetic.png',contentType:'image/png'}).expect(201);
+        await quote().expect(409);
+        const review=(version:number)=>request(app.getHttpServer()).post(`/api/v1/prescriptions/${upload.body.id}/review`)
+            .set('Authorization','Bearer '+fixture.pharmacistToken).send({decision:'ACCEPT',version});
+        await review(2).expect(409);
+        await review(1).expect(201);
+        const version=await prisma.prescriptionVersion.findFirstOrThrow({where:{prescriptionId:upload.body.id}});
+        const assignment=await prisma.pharmacyAssignment.findFirstOrThrow({where:{orderId,status:'ACTIVE'}});
+        expect(version.reviewedAssignmentId).toBe(assignment.id);
+        // An accepted legacy or previous-pharmacy prescription is not proof for the present assignment.
+        await prisma.prescriptionVersion.update({where:{id:version.id},data:{reviewedAssignmentId:null}});
+        await quote().expect(409);
+        await review(1).expect(201);
+        await quote().expect(200);
+        expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('CUSTOMER_CONFIRMATION_PENDING');
+    });
 
     it('uploads a private prescription and returns a signed temporary URL', async () => {
         const fixture = await createPrescriptionFixture();

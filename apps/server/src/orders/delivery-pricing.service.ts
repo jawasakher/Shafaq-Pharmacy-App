@@ -11,6 +11,7 @@ type PricingResult = {
     distanceUnit: 'KM';
     deliveryFee: Prisma.Decimal;
     currency: 'SYP';
+    currencyUnit: 'NEW_LIRA';
     pricingConfigurationVersion: string;
     pricingStrategy: 'DISTANCE_BASED';
     pricingConfigurationRef: string;
@@ -52,6 +53,11 @@ export class DeliveryPricingService {
             destinationLongitude,
         );
 
+        // Fees configured before redenomination must never be interpreted
+        // automatically. An operator must explicitly configure new-lira fees.
+        if (process.env.SHAFAQ_PRICING_CURRENCY_UNIT !== 'NEW_LIRA') {
+            throw new ServiceUnavailableException('New-lira pricing configuration is unavailable');
+        }
         const baseFee = this.requiredDecimalEnv(
             'SHAFAQ_PRICING_BASE_FEE',
         );
@@ -88,6 +94,7 @@ export class DeliveryPricingService {
                     distanceUnit: 'KM',
                     deliveryFee: new Prisma.Decimal(0),
                     currency: 'SYP',
+                    currencyUnit: 'NEW_LIRA',
                     pricingConfigurationVersion: version,
                     pricingStrategy: 'DISTANCE_BASED',
                     pricingConfigurationRef: configurationRef,
@@ -114,6 +121,7 @@ export class DeliveryPricingService {
             distanceUnit: 'KM',
             deliveryFee,
             currency: 'SYP',
+                    currencyUnit: 'NEW_LIRA',
             pricingConfigurationVersion: version,
             pricingStrategy: 'DISTANCE_BASED',
             pricingConfigurationRef: configurationRef,

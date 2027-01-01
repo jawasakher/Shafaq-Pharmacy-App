@@ -4,10 +4,10 @@ Shafaq is an Arabic-first platform for pharmacy delivery and medical consultatio
 
 The database models customer, pharmacy, driver, and admin roles. It also tracks the workflow from pharmacy review through preparation and delivery.
 
-## Android download
+## Release status / حالة الإصدار
 
-- [تحميل تطبيق شَفَق (APK)](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases/latest/download/shafaq.apk)
-- [جميع إصدارات شَفَق / All releases](https://github.com/jawasakher/Shafaq-Pharmacy-App/releases)
+**شَفَق قيد التطوير والاختبار وليس معتمداً للاستخدام الإنتاجي أو الطبي.**
+Do not install or distribute earlier APKs. The verified physical-device build was isolated and signed for testing only; real payments, dispensing and deployment remain blocked pending the release acceptance gates. See [release evidence](docs/release/FINAL-ACCEPTANCE.md) and [device acceptance](https://github.com/jawasakher/Shafaq-Pharmacy-App/pull/7).
 
 ## Repository Structure
 

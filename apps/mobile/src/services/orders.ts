@@ -4,7 +4,7 @@ export type Order = {
   id: string;
   status: string;
   pharmacy?: { id: string; name: string };
-  items: { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; totalPrice: string | null }[];
+  items: { id: string; medicineName: string; quantity: number; status: string; unitPrice: string | null; totalPrice: string | null; medicationSafety?: {decision:string;productName?:string|null;strength?:string|null;dosageForm?:string|null;packageDescription?:string|null} }[];
   assignments?: { id: string; status: string; pharmacy?: { id: string; name: string } }[];
   requiresPrescription?: boolean;
   prescription?: { status: string } | null;
@@ -13,6 +13,8 @@ export type Order = {
   deliveryFee?: string | null;
   totalAmount?: string | null;
   currency: string;
+  currencyUnit?: string;
+  pricingCurrencyUnit?: string | null;
   createdAt: string;
   updatedAt: string;
   stateHistory?: { previousState: string; newState: string; timestamp: string }[];
@@ -57,6 +59,6 @@ export function getOrder(orderId: string) {
 export function decidePrice(orderId: string, decision: 'ACCEPT' | 'REJECT') {
   return apiRequest<Order>(`/orders/${encodeURIComponent(orderId)}/price-response`, {
     method: 'POST',
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify({ decision, ...(decision === 'ACCEPT' ? { currencyUnit: 'NEW_LIRA' } : {}) }),
   });
 }

@@ -209,7 +209,7 @@ export class PrescriptionService {
                         customerId: true,
                         assignments: {
                             where: { status: 'ACTIVE' },
-                            select: { pharmacyId: true },
+                            select: { id: true, pharmacyId: true },
                             take: 1,
                         },
                     },
@@ -231,8 +231,12 @@ export class PrescriptionService {
 
         const latest = prescription.versions[0];
 
+        const currentAssignment = prescription.order.assignments[0]?.id;
+        const requiresReassessment = prescription.status === 'ACCEPTED' && currentAssignment &&
+            latest?.reviewedAssignmentId !== currentAssignment;
         return {
             ...this.toResponse(prescription),
+            ...(requiresReassessment ? { status: 'UNDER_REVIEW' } : {}),
             downloadUrl: latest
                 ? this.createSignedUrl(latest.storageKey, actorUserId, baseUrl)
                 : null,
@@ -265,7 +269,7 @@ export class PrescriptionService {
                         select: {
                             customerId: true, status: true,
                             assignments: {
-                                where: { status: 'ACTIVE' }, select: { pharmacyId: true }, take: 1,
+                                where: { status: 'ACTIVE' }, select: { id: true, pharmacyId: true }, take: 1,
                             },
                         },
                     },
@@ -276,7 +280,9 @@ export class PrescriptionService {
             this.assertOrderReviewable(prescription.order.status);
             await this.assertReadAccess(prescription.order, actorUserId, actorRole, tx);
             const version = prescription.versions[0];
-            if (!version || !['UPLOADED', 'UNDER_REVIEW'].includes(prescription.status)) {
+            const assignmentId = prescription.order.assignments[0]?.id;
+            const staleAcceptance = prescription.status === 'ACCEPTED' && version?.reviewedAssignmentId !== assignmentId;
+            if (!assignmentId || !version || (!['UPLOADED', 'UNDER_REVIEW'].includes(prescription.status) && !staleAcceptance)) {
                 throw new ConflictException('Prescription is not available for review');
             }
             // Client sends the version it displayed; never approve a different image by accident.
@@ -289,10 +295,14 @@ export class PrescriptionService {
                     rejectionReason: dto.decision === 'REUPLOAD' ? dto.rejectionReason?.trim() : null,
                     reviewNotes: dto.reviewNotes?.trim() || null,
                     reviewedByUserId: actorUserId,
+                    reviewedAssignmentId: assignmentId,
                     reviewedAt: new Date(),
                 },
             });
             await tx.prescription.update({ where: { id: prescriptionId }, data: { status: nextStatus } });
+            await tx.auditLog.create({ data: { actorId: actorUserId, action: 'PRESCRIPTION_VERSION_REVIEWED',
+                entityType: 'PrescriptionVersion', entityId: version.id,
+                metadata: { version: version.version, decision: dto.decision, assignmentId } } });
             return {
                 prescriptionId,
                 status: nextStatus,
@@ -317,7 +327,7 @@ export class PrescriptionService {
             const prescription = await tx.prescription.findUnique({
                 where: { orderId: initial.prescription.orderId },
                 include: {
-                    order: { select: { customerId: true, assignments: { where: { status: 'ACTIVE' }, select: { pharmacyId: true }, take: 1 } } },
+                    order: { select: { customerId: true, assignments: { where: { status: 'ACTIVE' }, select: { id: true, pharmacyId: true }, take: 1 } } },
                     versions: { orderBy: { version: 'desc' }, take: 1 },
                 },
             });

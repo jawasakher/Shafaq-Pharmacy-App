@@ -18,3 +18,6 @@ The order transition service rejects absent matrix edges before state/history wr
 An in-app order status notification is written to the owning customer's inbox only in the same committed transition transaction. Replays and rejected transitions generate no duplicate notification; intermediate automatic PHARMACY_CONFIRMED is not a separate notification. No medical details, financial amount, location, or push integration is included.
 
 Transfer deadlines are enforced on acceptance/rejection and by a bounded 30-second periodic server sweep, with order-level row lock and conditional expiry update to prevent duplicate offers across concurrent backend instances. Test mode invokes the sweep explicitly against its guarded database.
+
+
+> Candidate supplement: see [15-new-lira-and-medication-safety.md](15-new-lira-and-medication-safety.md) for the explicit NEW_LIRA/UNVERIFIED snapshot and independent pharmacist gate. Provider/fee settlement and regulatory approval remain unresolved.

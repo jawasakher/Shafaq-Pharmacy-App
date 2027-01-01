@@ -180,6 +180,21 @@ describe('Orders API (e2e)', () => {
         return pharmacy;
     }
 
+    const syntheticReview = {
+        decision: 'NON_PRESCRIPTION', expectedRevision: 0, productName: 'Synthetic fixture product',
+        strength: 'TEST-strength', dosageForm: 'TEST-form', packageDescription: 'TEST-package',
+        evidenceReference: 'SYNTHETIC TEST ONLY — not an official drug classification',
+    };
+    function reviewItem(orderId: string, itemId: string, token: string, overrides: Record<string, unknown> = {}) {
+        return request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/items/${itemId}/safety-review`)
+            .set('Authorization', `Bearer ${token}`).send({ ...syntheticReview, ...overrides });
+    }
+    async function addSyntheticPharmacist(pharmacyId: string) {
+        const pharmacist = await createUser('PHARMACIST');
+        await prisma.pharmacyMember.create({data:{pharmacyId,userId:pharmacist.id,role:'PHARMACIST',status:'ACTIVE'}});
+        return { pharmacist, token: await createInternalToken(pharmacist.id) };
+    }
+
     // ============================================================
     // ORDER CREATION
     // ============================================================
@@ -285,6 +300,7 @@ describe('Orders API (e2e)', () => {
     });
 
     it('confirms quotes only by owning customer and prepares only a valid paid order as active pharmacy', async () => {
+        vi.stubEnv('SHAFAQ_PRICING_CURRENCY_UNIT', 'NEW_LIRA');
         vi.stubEnv('SHAFAQ_PRICING_BASE_FEE', '100');
         vi.stubEnv('SHAFAQ_PRICING_PER_KM', '10');
         vi.stubEnv('SHAFAQ_PRICING_MAX_DISTANCE_KM', '100');
@@ -309,26 +325,56 @@ describe('Orders API (e2e)', () => {
             .post(`/api/v1/orders/${orderId}/${action}`).set('Authorization', `Bearer ${token}`);
         await request(app.getHttpServer()).post(`/api/v1/pharmacy/assignments/${response.body.assignments[0].id}/accept`)
             .set('Authorization', `Bearer ${pharmacyToken}`).expect(200);
+        const itemId = response.body.items[0].id as string;
+        const quoteBody = {currencyUnit:'NEW_LIRA',items:[{orderItemId:itemId,available:true,unitPrice:50}]};
+        expect(response.body.currencyUnit).toBe('NEW_LIRA');
+        await pharmacyPost('quote').send(quoteBody).expect(409);
+        await reviewItem(orderId,itemId,pharmacyToken).expect(403);
+        const staff = await addSyntheticPharmacist(pharmacy.id);
+        await reviewItem(orderId,itemId,staff.token,{evidenceReference:''}).expect(400);
+        await reviewItem(orderId,itemId,staff.token,{decision:'UNVERIFIED'}).expect(200);
+        await pharmacyPost('quote').send(quoteBody).expect(409);
+        const competing = await Promise.all([
+            reviewItem(orderId,itemId,staff.token,{expectedRevision:1,decision:'NOT_PERMITTED'}),
+            reviewItem(orderId,itemId,staff.token,{expectedRevision:1,decision:'UNVERIFIED'}),
+        ]);
+        expect(competing.map(x=>x.status).sort((a,b)=>a-b)).toEqual([200,409]);
+        await pharmacyPost('quote').send(quoteBody).expect(409);
+        await reviewItem(orderId,itemId,staff.token,{expectedRevision:2}).expect(200);
+        expect(await prisma.orderItemSafetyReview.count({where:{orderItemId:itemId}})).toBe(3);
+        await pharmacyPost('quote').send({items:quoteBody.items}).expect(409);
+        await prisma.order.update({where:{id:orderId},data:{currencyUnit:'UNVERIFIED'}});
+        await pharmacyPost('quote').send(quoteBody).expect(409);
+        await prisma.order.update({where:{id:orderId},data:{currencyUnit:'NEW_LIRA'}});
+        vi.stubEnv('SHAFAQ_PRICING_CURRENCY_UNIT','');
+        await pharmacyPost('quote').send(quoteBody).expect(503);
+        vi.stubEnv('SHAFAQ_PRICING_CURRENCY_UNIT','NEW_LIRA');
         for (const invalidPrice of [1.005, 10000000000]) {
-            await pharmacyPost('quote').send({ items: [{
+            await pharmacyPost('quote').send({ currencyUnit: 'NEW_LIRA', items: [{
                 orderItemId: response.body.items[0].id, available: true, unitPrice: invalidPrice,
             }] }).expect(400);
             expect((await prisma.order.findUniqueOrThrow({where:{id:orderId}})).status).toBe('PHARMACY_REVIEWING');
             expect((await prisma.orderItem.findUniqueOrThrow({where:{id:response.body.items[0].id}})).status).toBe('PENDING');
         }
         vi.stubEnv('SHAFAQ_PRICING_BASE_FEE','NaN');
-        await pharmacyPost('quote').send({ items: [{
+        await pharmacyPost('quote').send({ currencyUnit: 'NEW_LIRA', items: [{
             orderItemId: response.body.items[0].id, available: true, unitPrice: 50,
         }] }).expect(503);
         vi.stubEnv('SHAFAQ_PRICING_BASE_FEE','100');
-        const quote = await pharmacyPost('quote').send({ items: [{
+        const quote = await pharmacyPost('quote').send({ currencyUnit: 'NEW_LIRA', items: [{
             orderItemId: response.body.items[0].id, available: true, unitPrice: 50,
         }] }).expect(200);
         expect(quote.body.status).toBe('CUSTOMER_CONFIRMATION_PENDING');
+        expect(quote.body.pricingCurrencyUnit).toBe('NEW_LIRA');
         const priceResponse = (token: string) => request(app.getHttpServer())
             .post(`/api/v1/orders/${orderId}/price-response`).set('Authorization', `Bearer ${token}`)
-            .send({ decision: 'ACCEPT' });
+            .send({ decision: 'ACCEPT', currencyUnit: 'NEW_LIRA' });
         await priceResponse(stranger.token).expect(404);
+        await request(app.getHttpServer()).post(`/api/v1/orders/${orderId}/price-response`)
+            .set('Authorization',`Bearer ${customer.token}`).send({decision:'ACCEPT'}).expect(409);
+        await prisma.order.update({where:{id:orderId},data:{pricingCurrencyUnit:null}});
+        await priceResponse(customer.token).expect(409);
+        await prisma.order.update({where:{id:orderId},data:{pricingCurrencyUnit:'NEW_LIRA'}});
         // Corruption of the stored totals cannot be accepted as a sealed quote.
         await prisma.order.update({where:{id:orderId},data:{totalAmount:0}});
         await priceResponse(customer.token).expect(409);
@@ -339,7 +385,7 @@ describe('Orders API (e2e)', () => {
         await pharmacyPost('prepare').expect(409);
         // Controlled synthetic DB fixture simulates a verified external payment; no payment endpoint or provider is enabled.
         const payment = await prisma.payment.create({ data: { orderId, idempotencyKey: randomUUID(),
-            amount: quote.body.totalAmount, currency: quote.body.currency, status: 'UNKNOWN' } });
+            amount: quote.body.totalAmount, currency: quote.body.currency, currencyUnit: 'NEW_LIRA', status: 'UNKNOWN' } });
         try {
             await prisma.order.update({ where: { id: orderId }, data: { status: 'PAID' } });
             await pharmacyPost('prepare').expect(409);
@@ -347,6 +393,9 @@ describe('Orders API (e2e)', () => {
             await pharmacyPost('prepare').expect(409);
             await prisma.payment.update({ where: { id: payment.id }, data: { amount: quote.body.totalAmount } });
             await pharmacyPost('prepare', outsiderToken).expect(400);
+            await prisma.payment.update({where:{id:payment.id},data:{currencyUnit:'UNVERIFIED'}});
+            await pharmacyPost('prepare').expect(409);
+            await prisma.payment.update({where:{id:payment.id},data:{currencyUnit:'NEW_LIRA'}});
             // Even a historical PAID row cannot authorize production settlement.
             vi.stubEnv('NODE_ENV','production');
             try {
@@ -400,12 +449,12 @@ describe('Orders API (e2e)', () => {
                 items: [
                     {
                         medicineName:
-                            'Paracetamol',
+                            'Synthetic product A',
                         quantity: 2,
                     },
                     {
                         medicineName:
-                            'Vitamin C',
+                            'Synthetic product B',
                         quantity: 1,
                     },
                 ],
@@ -430,13 +479,13 @@ describe('Orders API (e2e)', () => {
             expect.arrayContaining([
                 expect.objectContaining({
                     medicineName:
-                        'Paracetamol',
+                        'Synthetic product A',
                     quantity: 2,
                     status: 'PENDING',
                 }),
                 expect.objectContaining({
                     medicineName:
-                        'Vitamin C',
+                        'Synthetic product B',
                     quantity: 1,
                     status: 'PENDING',
                 }),
@@ -499,7 +548,7 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -553,11 +602,11 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 2,
                     },
                     {
-                        medicineName: 'Vitamin C',
+                        medicineName: 'Synthetic product B',
                         quantity: 1,
                     },
                 ],
@@ -612,11 +661,14 @@ describe('Orders API (e2e)', () => {
             expect.objectContaining({ orderId }),
         ]));
 
+        const reviewingStaff = await addSyntheticPharmacist(pharmacy.id);
+        for (const item of createResponse.body.items) await reviewItem(orderId,item.id,reviewingStaff.token).expect(200);
         const previousBase = process.env.SHAFAQ_PRICING_BASE_FEE;
         const previousPerKm = process.env.SHAFAQ_PRICING_PER_KM;
         const previousMaxDistance =
             process.env.SHAFAQ_PRICING_MAX_DISTANCE_KM;
 
+        vi.stubEnv('SHAFAQ_PRICING_CURRENCY_UNIT', 'NEW_LIRA');
         process.env.SHAFAQ_PRICING_BASE_FEE = '100';
         process.env.SHAFAQ_PRICING_PER_KM = '10';
         process.env.SHAFAQ_PRICING_MAX_DISTANCE_KM = '100';
@@ -632,6 +684,7 @@ describe('Orders API (e2e)', () => {
                 )
                 .set('x-request-id', 'order-quote-e2e')
                 .send({
+                currencyUnit: 'NEW_LIRA',
                     items: [
                         {
                             orderItemId:
@@ -751,11 +804,11 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 1,
                     },
                     {
-                        medicineName: 'Medicine X',
+                        medicineName: 'Synthetic product X',
                         quantity: 1,
                     },
                 ],
@@ -782,6 +835,8 @@ describe('Orders API (e2e)', () => {
             )
             .expect(200);
 
+        // Only the available item is verified; unverified unavailable items cannot be fulfilled.
+        await reviewItem(orderId,createResponse.body.items[0].id,pharmacistToken).expect(200);
         const quoteResponse = await request(
             app.getHttpServer(),
         )
@@ -791,6 +846,7 @@ describe('Orders API (e2e)', () => {
                 `Bearer ${pharmacistToken}`,
             )
             .send({
+                currencyUnit: 'NEW_LIRA',
                 items: [
                     {
                         orderItemId:
@@ -853,7 +909,7 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -933,7 +989,7 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -1099,7 +1155,7 @@ describe('Orders API (e2e)', () => {
                 deliveryAddress: 'Transfer Radius Test',
                 deliveryLatitude: '35.5200000',
                 deliveryLongitude: '35.7800000',
-                items: [{ medicineName: 'Paracetamol', quantity: 1 }],
+                items: [{ medicineName: 'Synthetic product A', quantity: 1 }],
             })
             .expect(201);
 
@@ -1162,7 +1218,7 @@ describe('Orders API (e2e)', () => {
                 deliveryAddress: 'No Candidate Test',
                 deliveryLatitude: '35.5200000',
                 deliveryLongitude: '35.7800000',
-                items: [{ medicineName: 'Paracetamol', quantity: 1 }],
+                items: [{ medicineName: 'Synthetic product A', quantity: 1 }],
             })
             .expect(201);
 
@@ -1237,7 +1293,7 @@ describe('Orders API (e2e)', () => {
                 deliveryAddress: 'Expiration Test',
                 deliveryLatitude: '35.5200000',
                 deliveryLongitude: '35.7800000',
-                items: [{ medicineName: 'Paracetamol', quantity: 1 }],
+                items: [{ medicineName: 'Synthetic product A', quantity: 1 }],
             })
             .expect(201);
 
@@ -1328,7 +1384,7 @@ describe('Orders API (e2e)', () => {
                 deliveryAddress: 'Concurrency Test',
                 deliveryLatitude: '35.5200000',
                 deliveryLongitude: '35.7800000',
-                items: [{ medicineName: 'Paracetamol', quantity: 1 }],
+                items: [{ medicineName: 'Synthetic product A', quantity: 1 }],
             })
             .expect(201);
 
@@ -1403,7 +1459,7 @@ describe('Orders API (e2e)', () => {
                 deliveryAddress: 'Membership Role Test',
                 deliveryLatitude: '35.5200000',
                 deliveryLongitude: '35.7800000',
-                items: [{ medicineName: 'Paracetamol', quantity: 1 }],
+                items: [{ medicineName: 'Synthetic product A', quantity: 1 }],
             })
             .expect(201);
 
@@ -1445,7 +1501,7 @@ describe('Orders API (e2e)', () => {
                 deliveryLongitude: '35.7800000',
                 items: [
                     {
-                        medicineName: 'Paracetamol',
+                        medicineName: 'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -1503,7 +1559,7 @@ describe('Orders API (e2e)', () => {
                 items: [
                     {
                         medicineName:
-                            'Paracetamol',
+                            'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -1544,7 +1600,7 @@ describe('Orders API (e2e)', () => {
                 items: [
                     {
                         medicineName:
-                            'Paracetamol',
+                            'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -1587,7 +1643,7 @@ describe('Orders API (e2e)', () => {
                 items: [
                     {
                         medicineName:
-                            'Paracetamol',
+                            'Synthetic product A',
                         quantity: 1,
                     },
                 ],
@@ -1632,7 +1688,7 @@ describe('Orders API (e2e)', () => {
                 items: [
                     {
                         medicineName:
-                            'Paracetamol',
+                            'Synthetic product A',
                         quantity: 1,
                     },
                 ],

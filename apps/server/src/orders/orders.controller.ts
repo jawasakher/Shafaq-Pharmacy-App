@@ -18,6 +18,7 @@ import { CustomerIdentityGuard } from '../identity/customer-identity.guard.js';
 import { InternalIdentityGuard } from '../identity/internal-identity.guard.js';
 import { RolesGuard } from '../identity/roles.guard.js';
 import { Roles } from '../identity/roles.decorator.js';
+import { MedicationSafetyReviewDto } from './dto/medication-safety-review.dto.js';
 import { CreateOrderDto } from './dto/create-order.dto.js';
 import { PharmacyQuoteDto } from './dto/pharmacy-quote.dto.js';
 import { TransferOrderDto } from './dto/transfer-order.dto.js';
@@ -118,6 +119,7 @@ export class OrdersController {
             orderId,
             request.user.id,
             dto.decision,
+            dto.currencyUnit,
         );
     }
 
@@ -148,6 +150,19 @@ export class OrdersController {
             orderId,
             request.user.id,
         );
+    }
+
+    @Post(':orderId/items/:itemId/safety-review')
+    @HttpCode(HttpStatus.OK)
+    @UseGuards(InternalIdentityGuard, RolesGuard)
+    @Roles('PHARMACIST')
+    reviewMedicationItem(
+        @Req() request: AuthenticatedRequest,
+        @Param('orderId') orderId: string,
+        @Param('itemId') itemId: string,
+        @Body() dto: MedicationSafetyReviewDto,
+    ) {
+        return this.ordersService.reviewMedicationItem(orderId, itemId, request.user.id, dto, this.requestId(request));
     }
 
     @Post(':orderId/quote')

@@ -6,6 +6,18 @@ datasource db {
   provider = "postgresql"
 }
 
+enum MedicationSafetyDecision {
+  UNVERIFIED
+  NON_PRESCRIPTION
+  PRESCRIPTION_REQUIRED
+  NOT_PERMITTED
+}
+
+enum CurrencyUnit {
+  UNVERIFIED
+  NEW_LIRA
+}
+
 enum UserRole {
   CUSTOMER
   OWNER
@@ -199,6 +211,7 @@ model User {
   updatedAt  DateTime @updatedAt
 
   pharmacyMemberships PharmacyMember[]
+  medicationSafetyReviews OrderItemSafetyReview[]
   addresses           Address[]
   sessions            AuthSession[]
   orders              Order[]
@@ -369,6 +382,8 @@ model Order {
   deliveryFee                 Decimal?    @db.Decimal(12, 2)
   totalAmount                 Decimal?    @db.Decimal(12, 2)
   currency                    String      @default("SYP") @db.VarChar(3)
+  currencyUnit                CurrencyUnit @default(UNVERIFIED)
+  pricingCurrencyUnit         CurrencyUnit?
   pricingConfigurationVersion String?
   pricingStrategy             String?
   pricingConfigurationRef     String?
@@ -419,7 +434,30 @@ model OrderItem {
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
+  safetyReviews OrderItemSafetyReview[]
+
   @@index([orderId, status])
+}
+
+model OrderItemSafetyReview {
+  id                String @id @default(uuid())
+  orderItemId       String
+  orderItem         OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  assignmentId      String
+  assignment        PharmacyAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  reviewerId        String
+  reviewer          User @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  decision          MedicationSafetyDecision
+  revision          Int
+  productName       String? @db.VarChar(200)
+  strength          String? @db.VarChar(100)
+  dosageForm        String? @db.VarChar(100)
+  packageDescription String? @db.VarChar(100)
+  evidenceReference String? @db.VarChar(500)
+  reviewedAt        DateTime @default(now())
+
+  @@unique([orderItemId, assignmentId, revision])
+  @@index([assignmentId, orderItemId])
 }
 
 model PharmacyAssignment {
@@ -438,6 +476,8 @@ model PharmacyAssignment {
   transferredAt DateTime?
   createdAt     DateTime                 @default(now())
   updatedAt     DateTime                 @updatedAt
+
+  medicationSafetyReviews OrderItemSafetyReview[]
 
   @@index([orderId, status])
   @@index([pharmacyId, status])
@@ -477,6 +517,7 @@ model PrescriptionVersion {
   reviewedByUserId String?
   reviewedByUser   User?              @relation("PrescriptionVersionReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
   reviewedAt       DateTime?
+  reviewedAssignmentId String?
 
   @@unique([prescriptionId, version])
   @@index([prescriptionId])
@@ -493,6 +534,7 @@ model Payment {
   idempotencyKey        String
   amount                Decimal       @db.Decimal(12, 2)
   currency              String        @default("SYP") @db.VarChar(3)
+  currencyUnit          CurrencyUnit @default(UNVERIFIED)
   status                PaymentStatus @default(PENDING)
   expiresAt             DateTime?
   paidAt                DateTime?
@@ -630,6 +672,7 @@ model CashCollection {
   expectedAmount     Decimal              @db.Decimal(12, 2)
   receivedAmount     Decimal?             @db.Decimal(12, 2)
   currency           String               @default("SYP") @db.VarChar(3)
+  currencyUnit       CurrencyUnit @default(UNVERIFIED)
   status             CashCollectionStatus @default(NOT_DUE)
   verifiedByUserId   String?
   verificationMethod String?

@@ -669,3 +669,6 @@ persisted financial references, enforce event uniqueness and atomic state
 transitions, test duplicate/concurrent/conflicting results, and test with
 synthetic or authorized sandbox data only. Do not infer the contract from
 unofficial SDKs or payload examples.
+
+
+> Candidate supplement: see [15-new-lira-and-medication-safety.md](15-new-lira-and-medication-safety.md) for the explicit NEW_LIRA/UNVERIFIED snapshot and independent pharmacist gate. Provider/fee settlement and regulatory approval remain unresolved.

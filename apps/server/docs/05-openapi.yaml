@@ -615,6 +615,10 @@ paths:
                 decision:
                   type: string
                   enum: [ACCEPT, REJECT]
+                currencyUnit:
+                  type: string
+                  enum: [NEW_LIRA]
+                  description: Required for ACCEPT; historical/unverified pricing cannot be accepted.
       responses:
         '200':
           description: Decision accepted
@@ -786,6 +790,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrderResponse'
+
+  /orders/{orderId}/items/{itemId}/safety-review:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+      - name: itemId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Orders]
+      summary: Record an assignment-bound pharmacist medication safety attestation
+      description: |
+        Active approved pharmacy PHARMACIST only. Each revision is append-only.
+        Exact product identity, strength, form, package, and reference are mandatory
+        for NON_PRESCRIPTION or PRESCRIPTION_REQUIRED. Unknown or non-permitted
+        products remain blocked. This is human attestation, not a validated catalog.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, expectedRevision]
+              properties:
+                decision:
+                  type: string
+                  enum: [UNVERIFIED, NON_PRESCRIPTION, PRESCRIPTION_REQUIRED, NOT_PERMITTED]
+                expectedRevision:
+                  type: integer
+                  minimum: 0
+                productName:
+                  type: string
+                  maxLength: 200
+                strength:
+                  type: string
+                  maxLength: 100
+                dosageForm:
+                  type: string
+                  maxLength: 100
+                packageDescription:
+                  type: string
+                  maxLength: 100
+                evidenceReference:
+                  type: string
+                  maxLength: 500
+      responses:
+        '200':
+          description: Persisted safety decision and revision
+        '400':
+          description: Missing evidence or invalid review
+        '403':
+          description: Not an authorized pharmacist
+        '409':
+          description: Stale revision or non-reviewable assignment
 
   /orders/{orderId}/quote:
     parameters:
@@ -1409,6 +1469,8 @@ paths:
                           - id
                           - deliveryFee
                           - currency
+                          - currencyUnit
+                          - pricingCurrencyUnit
                           properties:
                             id:
                               type: string
@@ -1419,6 +1481,13 @@ paths:
                               - type: 'null'
                             currency:
                               type: string
+                            currencyUnit:
+                              type: string
+                              enum: [UNVERIFIED, NEW_LIRA]
+                            pricingCurrencyUnit:
+                              type: string
+                              enum: [UNVERIFIED, NEW_LIRA]
+                              nullable: true
                           additionalProperties: false
                         cashCollection:
                           anyOf:
@@ -1427,6 +1496,7 @@ paths:
                             - expectedAmount
                             - status
                             - currency
+                            - currencyUnit
                             properties:
                               expectedAmount:
                                 type: string
@@ -1442,6 +1512,9 @@ paths:
                                 - DISPUTED
                               currency:
                                 type: string
+                              currencyUnit:
+                                type: string
+                                enum: [UNVERIFIED, NEW_LIRA]
                             additionalProperties: true
                           - type: 'null'
                       additionalProperties: true
@@ -1843,7 +1916,11 @@ paths:
               type: object
               required:
               - receivedAmount
+              - currencyUnit
               properties:
+                currencyUnit:
+                  type: string
+                  enum: [NEW_LIRA]
                 receivedAmount:
                   type: number
                   minimum: 0
@@ -1954,7 +2031,11 @@ paths:
               type: object
               required:
               - receivedAmount
+              - currencyUnit
               properties:
+                currencyUnit:
+                  type: string
+                  enum: [NEW_LIRA]
                 receivedAmount:
                   type: number
                   minimum: 0
@@ -3596,13 +3677,16 @@ components:
 
     PharmacyQuoteInput:
       type: object
-      required: [items, medicineSubtotal, deliveryFee]
+      required: [items, currencyUnit]
       properties:
+        currencyUnit:
+          type: string
+          enum: [NEW_LIRA]
         items:
           type: array
           items:
             type: object
-            required: [orderItemId, available, unitPrice]
+            required: [orderItemId, available]
             properties:
               orderItemId:
                 type: string
@@ -3625,6 +3709,8 @@ components:
           type: string
           maxLength: 2000
       description: |
+        Every priced item requires an active assignment-bound pharmacist safety review.
+        A final quote requires all items verified and any required prescription approved.
         Every requested order item must be evaluated. An unavailable item does
         not authorize partial fulfillment or partial customer confirmation.
         The complete order remains the unit offered to a receiving pharmacy
@@ -3650,6 +3736,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OrderItem'
+        currency:
+          type: string
+        currencyUnit:
+          type: string
+          enum: [UNVERIFIED, NEW_LIRA]
+        pricingCurrencyUnit:
+          type: string
+          enum: [NEW_LIRA, UNVERIFIED]
+          nullable: true
         total:
           type: number
           format: double
@@ -3679,6 +3774,26 @@ components:
         available:
           type: boolean
           nullable: true
+        medicationSafety:
+          type: object
+          properties:
+            decision:
+              type: string
+              enum: [UNVERIFIED, NON_PRESCRIPTION, PRESCRIPTION_REQUIRED, NOT_PERMITTED]
+            revision:
+              type: integer
+            productName:
+              type: string
+              nullable: true
+            strength:
+              type: string
+              nullable: true
+            dosageForm:
+              type: string
+              nullable: true
+            packageDescription:
+              type: string
+              nullable: true
 
     OrderResponse:
       type: object
@@ -3789,6 +3904,9 @@ components:
           format: double
         currency:
           type: string
+        currencyUnit:
+          type: string
+          enum: [UNVERIFIED, NEW_LIRA]
         provider:
           type: string
         createdAt:

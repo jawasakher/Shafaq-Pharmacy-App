@@ -1,3 +1,4 @@
+import { quoteCurrencyLabel } from '@/services/currency';
 import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
@@ -37,7 +38,7 @@ export default function OrdersScreen() {
       <ThemedText style={styles.status}>{orderStatusLabel(order.status)}</ThemedText>
       <ThemedText style={styles.body}>{orderPharmacy(order)}</ThemedText>
       {order.items.map(item => <ThemedText key={item.id} style={styles.body}>{item.medicineName} × {item.quantity}</ThemedText>)}
-      {order.totalAmount != null && <ThemedText style={styles.body}>الإجمالي {order.totalAmount} {order.currency}</ThemedText>}
+      {order.totalAmount != null && <ThemedText style={styles.body}>الإجمالي {order.totalAmount} {quoteCurrencyLabel(order.currency, order.currencyUnit, order.pricingCurrencyUnit)}</ThemedText>}
       <Pressable accessibilityRole="button" style={styles.button}
         onPress={() => router.push({ pathname: '/order-tracking', params: { orderId: order.id } })}>
         <ThemedText style={styles.buttonText}>متابعة الطلب</ThemedText>

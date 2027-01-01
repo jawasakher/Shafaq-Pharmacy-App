@@ -503,3 +503,6 @@ The relevant SRS, decision log, state-transition matrix, ERD, OpenAPI contract, 
 ## 23. Final Principle
 
 > Delivery pricing is a backend domain decision: calculate it from authoritative pharmacy and customer delivery data, snapshot the result when it becomes financially authoritative, and use that snapshot consistently for customer confirmation, payment, reconciliation, and historical audit.
+
+
+> Candidate supplement: see [15-new-lira-and-medication-safety.md](15-new-lira-and-medication-safety.md) for the explicit NEW_LIRA/UNVERIFIED snapshot and independent pharmacist gate. Provider/fee settlement and regulatory approval remain unresolved.
