@@ -4,12 +4,11 @@ import { apiRequest } from './api-client';
 import { API_BASE_URL } from './api';
 import { createPickerUploadLeases, ownedPickerCacheFile } from './prescription-picker-cache';
 import { getAuthToken } from '@/lib/auth';
+import { MAX_PRESCRIPTION_BYTES, PRESCRIPTION_MIME_TYPES, PrescriptionPickerError, prescriptionMultipart, type MultipartPrescriptionAsset, type PrescriptionMimeType } from './prescription-multipart';
+export { PrescriptionPickerError } from './prescription-multipart';
 
 const pickerLeases = createPickerUploadLeases();
-const MAX_BYTES = 10 * 1024 * 1024;
-const MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
-type MimeType = typeof MIME_TYPES[number];
-export type PrescriptionAsset = { uri: string; name: string; mimeType: MimeType; webFile?: File };
+export type PrescriptionAsset = MultipartPrescriptionAsset;
 export type PrescriptionStatus = 'PENDING_UPLOAD' | 'UPLOADED' | 'UNDER_REVIEW' | 'ACCEPTED' | 'REUPLOAD_REQUIRED';
 export type Prescription = {
     id: string;
@@ -18,8 +17,6 @@ export type Prescription = {
     latestVersion: { version: number; status: PrescriptionStatus; rejectionReason: string | null; } | null;
     downloadUrl: string | null;
 };
-
-export class PrescriptionPickerError extends Error {}
 
 /** Release only an Expo-generated temporary image copy after it is no longer used. */
 export async function releasePrescriptionPickerCache(asset: Pick<PrescriptionAsset, 'uri'> | undefined): Promise<void> {
@@ -50,31 +47,24 @@ export async function pickPrescriptionAsset(): Promise<PrescriptionAsset | null>
     if (result.canceled) return null;
     const asset = result.assets[0];
     const mime = asset.file?.type || asset.mimeType;
-    if (!mime || !MIME_TYPES.includes(mime as MimeType)) {
+    if (!mime || !PRESCRIPTION_MIME_TYPES.includes(mime as PrescriptionMimeType)) {
         await releasePrescriptionPickerCache(asset);
         throw new PrescriptionPickerError('اختاري صورة بصيغة JPG أو PNG أو WebP');
     }
-    if ((asset.file?.size ?? asset.fileSize ?? 0) > MAX_BYTES) {
+    if ((asset.file?.size ?? asset.fileSize ?? 0) > MAX_PRESCRIPTION_BYTES) {
         await releasePrescriptionPickerCache(asset);
         throw new PrescriptionPickerError('حجم الصورة الأقصى 10 ميغابايت');
     }
     if (Platform.OS === 'web' && !asset.file) throw new PrescriptionPickerError('تعذر فتح الصورة المختارة');
     const extension = mime === 'image/jpeg' ? 'jpg' : mime.slice(6);
     // Do not transmit a device filename that may contain personal information.
-    return { uri: asset.uri, mimeType: mime as MimeType, name: `prescription.${extension}`, webFile: asset.file };
+    return { uri: asset.uri, mimeType: mime as PrescriptionMimeType, name: `prescription.${extension}`, webFile: asset.file };
 }
 
-function formFor(asset: PrescriptionAsset) {
-    const body = new FormData();
-    if (Platform.OS === 'web') {
-        if (!asset.webFile) throw new PrescriptionPickerError('أعيدي اختيار صورة الوصفة');
-        body.append('file', asset.webFile, asset.name);
-    } else {
-        // React Native FormData accepts a local URI part. Do not copy image bytes
-        // to persistent application state or encode them in logs/JSON.
-        body.append('file', { uri: asset.uri, name: asset.name, type: asset.mimeType } as unknown as Blob);
-    }
-    return body;
+async function formFor(asset: PrescriptionAsset) {
+    if (Platform.OS === 'web') return prescriptionMultipart(asset);
+    const { File } = await import('expo-file-system');
+    return prescriptionMultipart(asset, File);
 }
 
 export async function getPrescription(orderId: string): Promise<Prescription | null> {
@@ -87,11 +77,11 @@ export async function getPrescription(orderId: string): Promise<Prescription | n
 
 export function uploadPrescriptionForOrder(orderId: string, asset: PrescriptionAsset) {
     // The server compares bytes and returns the original version for an exact retry.
-    return pickerLeases.duringUpload(asset.uri, () => apiRequest<Prescription>(`/orders/${encodeURIComponent(orderId)}/prescription`, { method: 'POST', body: formFor(asset) }));
+    return pickerLeases.duringUpload(asset.uri, async () => apiRequest<Prescription>(`/orders/${encodeURIComponent(orderId)}/prescription`, { method: 'POST', body: await formFor(asset) }));
 }
 
 export function reuploadPrescription(prescriptionId: string, asset: PrescriptionAsset) {
-    return pickerLeases.duringUpload(asset.uri, () => apiRequest<Prescription>(`/prescriptions/${encodeURIComponent(prescriptionId)}/reupload`, { method: 'POST', body: formFor(asset) }));
+    return pickerLeases.duringUpload(asset.uri, async () => apiRequest<Prescription>(`/prescriptions/${encodeURIComponent(prescriptionId)}/reupload`, { method: 'POST', body: await formFor(asset) }));
 }
 
 export function reviewPrescription(prescriptionId: string, version: number, decision: 'ACCEPT' | 'REUPLOAD', rejectionReason?: string) {
